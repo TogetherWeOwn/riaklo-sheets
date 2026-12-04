@@ -51,7 +51,10 @@ try {
   await context.addCookies([{ name: '__Host-session', value: session,
     url: issuer, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await verifyHtml(await page.goto(origin));
+  const authorizationStart = page.waitForResponse((response) =>
+    response.url() === origin + '/auth/start' && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  assert.equal((await authorizationStart).status(), 303, 'Browser sign-in form did not redirect');
   await page.waitForURL(origin + '/');
   await cell(page, 'A1').waitFor();
 

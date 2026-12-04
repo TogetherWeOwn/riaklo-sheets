@@ -53,15 +53,17 @@ type Argument = number | string;
 type Formula = { operation?: Operation; arguments: Argument[] };
 const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
-function formula(source: string, sheet: Sheet): Formula | CellError {
+function formula(source: string, sheet: Sheet, budget: number): Formula | CellError {
   const expression = source.slice(1).trim().toUpperCase();
   if (addressPattern.test(expression)) {
-    return coordinates(expression, sheet) ? { arguments: [expression] } : '#REF!';
+    if (!coordinates(expression, sheet)) return '#REF!';
+    return budget ? { arguments: [expression] } : '#NUM!';
   }
   const call = /^(SUM|AVERAGE|MIN|MAX|COUNT)\s*\(([^()]*)\)$/.exec(expression);
   if (!call) return '#FORMULA!';
   const args: Argument[] = [];
   for (const argument of call[2].split(',')) {
+    if (args.length >= budget) return '#NUM!';
     const token = argument.trim();
     if (numeric.test(token)) {
       const value = Number(token);
@@ -74,10 +76,11 @@ function formula(source: string, sheet: Sheet): Formula | CellError {
     const first = coordinates(bounds[0], sheet);
     const last = coordinates(bounds.at(-1)!, sheet);
     if (!first || !last) return '#REF!';
+    const size = (Math.abs(first.row - last.row) + 1) * (Math.abs(first.column - last.column) + 1);
+    if (args.length + size > budget) return '#NUM!';
     for (let row = Math.min(first.row, last.row); row <= Math.max(first.row, last.row); row++) {
       for (let column = Math.min(first.column, last.column); column <= Math.max(first.column, last.column); column++) {
         args.push(address(row, column));
-        if (args.length > maxRows * maxColumns) return '#NUM!';
       }
     }
   }
@@ -121,9 +124,8 @@ export function evaluate(sheet: Sheet) {
       values.set(key, raw);
       continue;
     }
-    const parsed = formula(raw, sheet);
+    const parsed = formula(raw, sheet, Math.min(argumentBudget, maxRows * maxColumns));
     if (typeof parsed === 'string') values.set(key, { error: parsed });
-    else if (parsed.arguments.length > argumentBudget) values.set(key, { error: '#NUM!' });
     else {
       argumentBudget -= parsed.arguments.length;
       formulas.set(key, parsed);

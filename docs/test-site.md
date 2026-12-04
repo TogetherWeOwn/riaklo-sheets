@@ -12,6 +12,6 @@ Run `npx playwright install chromium` in `web`, then run `node tests/test-site-s
 
 Each save writes an immutable object and advances its D1 head only if the expected revision matches. Older and unpublished bodies remain within the disposable lane prefix. Before live rollout, add durable retention for superseded and unpublished objects that preserves bodies referenced by in-flight reads. After recording proof, delete the lane's Kofra prefix and all Cloudflare resources. Verify both inventories are empty.
 
-CSV import replaces the editable grid and requires a save to publish it. CSV export downloads the last confirmed revision as calculated values. The saved sheet retains formula text. CSV exports prefix formula-like literal text with an apostrophe to keep it inert in other spreadsheet apps.
+CSV import replaces the editable grid and requires a save to publish it. CSV export downloads the last confirmed revision as calculated values. The saved sheet retains formula text. CSV exports prefix formula-like literal text with an apostrophe to keep it inert in other spreadsheet apps. Importing that CSV preserves the added apostrophe as text.
 
 CI uses `CORE_READ_TOKEN` with contents-read access scoped to the private core repository. Refresh short-lived installation tokens before reuse.
