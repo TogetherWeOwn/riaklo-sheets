@@ -41,6 +41,13 @@ async function exportSaved(expected) {
 
 const confirmed = '3,5,8,"Café, ""tea"""\r\n"two\nlines",,5,\r\n';
 try {
+  const rejected = await context.request.post(origin + '/auth/start', {
+    headers: { Origin: 'https://example.test', Accept: 'text/html' }, form: {}
+  });
+  assert.equal(rejected.status(), 403);
+  await verifyHtml(rejected);
+  assert.ok((await rejected.text()).includes(rejected.headers()['x-request-id']));
+
   const unauthenticated = await context.request.get(origin + '/export', { headers: { Accept: 'text/html' } });
   assert.equal(unauthenticated.status(), 401);
   await verifyHtml(unauthenticated);

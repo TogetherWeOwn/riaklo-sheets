@@ -10,9 +10,9 @@ export class RequestLog extends WorkerEntrypoint {
   }
 }
 
-function failure() {
+function failure(status: number) {
   return new Response(errorPage, {
-    status: 500, headers: { 'content-type': 'text/html; charset=utf-8' }
+    status, headers: { 'content-type': 'text/html; charset=utf-8' }
   });
 }
 
@@ -23,10 +23,14 @@ export default {
     headers.set('x-request-id', id);
     let response: Response;
     try {
-      const result = await app.fetch(new Request(request, { headers }), env, ctx) as Response;
-      response = new Response(result.body, result);
+      if (request.method === 'POST' && headers.get('origin') !== new URL(request.url).origin) {
+        response = failure(403);
+      } else {
+        const result = await app.fetch(new Request(request, { headers }), env, ctx) as Response;
+        response = new Response(result.body, result);
+      }
     } catch {
-      response = failure();
+      response = failure(500);
     }
     if (response.status >= 400) {
       const log = ctx.exports?.RequestLog as unknown as Service<RequestLog> | undefined;

@@ -2,7 +2,7 @@
 
 Use lane key `sheetsmvp` for the first proof. Use a hyphen-free `sheets`-prefixed row slug for each later site so the hourly sweep touches only this app's resources. Give the app and issuer dedicated D1 databases. Keep all routes empty and enable workers.dev only for the web and synthetic core issuer ingress.
 
-Build the API with `worker-build --release -- --locked` in `workers/api`. Build the web bundle with `npm ci` and `npm run build` in `web`. Register the web app as a public client on the lane issuer with the exact `/auth/callback` redirect URI. Apply the issuer's own migrations. Apply `workers/api/migrations` to the app database.
+Build the API with `worker-build --release -- --locked` in `workers/api`. Build the web bundle with `npm ci` and `npm run build` in `web`. Register the web app as a public client on the lane issuer with the exact `/auth/callback` redirect URI. Use the core issuer staging config, including its rate limiter. Apply the issuer's own migrations. Apply `workers/api/migrations` to the app database.
 
 On the web Worker, set `SHEETS_TEST_ENABLED=true`, `SHEETS_ORIGIN` to the web origin, `CORE_ISSUER` to the test issuer origin, `CORE_CLIENT_ID` to the registered client, `GIT_SHA` to the tested commit, and `CF_WEB_ANALYTICS_TOKEN` to the lane beacon token. Bind `CORE_AUTH` to the issuer and `SHEETS` to the sheet API. Generate a random 32-byte base64url `SHEETS_COOKIE_KEY` Worker secret.
 
