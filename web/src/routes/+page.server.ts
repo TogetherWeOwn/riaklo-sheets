@@ -25,7 +25,7 @@ export const actions: Actions = {
     const sheet = parseSheet(form.get('body') ?? '');
     const draft = { sheet, revision, requestId: event.locals.requestId };
     if (!subject) return fail(401, { ...draft, message: 'Sign in again before saving. Keep this tab open to retain your draft.' });
-    if (!sheet) return fail(400, { ...draft, message: 'A sheet can contain up to 100 rows, 26 columns, 4,096 characters per cell, and 128 KiB in total.' });
+    if (!sheet) return fail(400, { ...draft, message: 'A sheet can contain up to 10,000 rows, 26 columns, 4,096 characters per cell, and 128 KiB in total.' });
     if (revision && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved sheet before editing.' });
     }

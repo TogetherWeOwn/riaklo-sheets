@@ -832,9 +832,12 @@ version = "0.1.0"
 name = "sheets-worker"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "kofra-s3",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
+ "sheet-formulas",
  "uuid",
  "worker",
 ]

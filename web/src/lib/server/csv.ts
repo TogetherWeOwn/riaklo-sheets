@@ -1,0 +1,29 @@
+import type { RequestEvent } from '@sveltejs/kit';
+import { signedInSubject } from './account';
+import { failRequest, preview } from './platform';
+
+export async function csvSubject(event: RequestEvent) {
+  if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
+  const subject = await signedInSubject(event);
+  if (!subject) failRequest(event, 401, 'Sign in before importing or exporting CSV.');
+  return subject;
+}
+
+export async function convertCsv(
+  event: RequestEvent, subject: string, operation: 'import' | 'export', body: BodyInit | null
+) {
+  const binding = event.platform?.env.SHEETS;
+  if (!binding) failRequest(event, 503, 'CSV tools are temporarily unavailable.');
+  const response = await binding.fetch('https://sheets.internal/csv/' + operation, {
+    method: 'POST', body,
+    headers: {
+      'x-sheet-subject': subject,
+      'x-request-id': event.locals.requestId
+    }
+  });
+  if (response.status === 400 || response.status === 413) {
+    failRequest(event, response.status, await response.text());
+  }
+  if (!response.ok) failRequest(event, 503, 'CSV conversion is temporarily unavailable.');
+  return response;
+}

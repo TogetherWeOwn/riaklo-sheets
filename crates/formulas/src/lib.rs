@@ -11,6 +11,7 @@
 //! A formula can reference up to 10,000 cells. Formula length and CONCAT
 //! output are capped at 16 KiB, and nesting and expression size are bounded.
 
+pub mod csv;
 mod eval;
 mod parse;
 
