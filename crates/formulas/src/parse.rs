@@ -248,6 +248,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
             });
         }
         if self.consume(":") {
+            self.rest = self.rest.trim_start();
             let end = self.take_while(identifier_char);
             return Ok(match ((self.address)(token), (self.address)(end)) {
                 (Ok(first), Ok(last)) => Expr::Range(Range { first, last }),

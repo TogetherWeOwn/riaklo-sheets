@@ -23,19 +23,23 @@ pub(crate) fn literal(input: &str) -> Value {
     Value::Text(input.to_owned())
 }
 
-pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> &'a Value) -> Value {
+pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> Value {
     eval(expr, lookup).unwrap_or_else(Value::Error)
 }
 
-fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> &'a Value) -> FormulaResult {
+fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
     match expr {
         Expr::Literal(value) => checked(value.clone()),
-        Expr::Reference(cell) => checked(lookup(*cell).clone()),
+        Expr::Reference(cell) => reference(*cell, lookup),
         Expr::Range(_) => Err(FormulaError::Value),
         Expr::Negate(inner) => finite(-number(&eval(inner, lookup)?)?),
         Expr::Binary(op, left, right) => binary(*op, eval(left, lookup)?, eval(right, lookup)?),
         Expr::Call(function, args) => call(*function, args, lookup),
     }
+}
+
+fn reference<'a>(cell: Cell, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
+    checked(lookup(cell).unwrap_or(&Value::Blank).clone())
 }
 
 fn checked(value: Value) -> FormulaResult {
@@ -106,7 +110,7 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
 fn call<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> &'a Value,
+    lookup: &impl Fn(Cell) -> Option<&'a Value>,
 ) -> FormulaResult {
     use Function::*;
 
@@ -143,16 +147,17 @@ fn call<'a>(
             Ok(Value::Boolean(result))
         }
         (CountA, _) => {
-            let mut count = 0.0;
-            visit_args(args, lookup, |value| {
-                // A failed formula and a formula returning empty text both
-                // occupy a cell. Only a genuinely blank input is skipped.
-                if value != Ok(Value::Blank) {
-                    count += 1.0;
-                }
-                Ok(())
-            })?;
-            Ok(Value::Number(count))
+            let count: usize = args
+                .iter()
+                .map(|arg| match arg {
+                    Expr::Range(range) => {
+                        range.cells().filter(|&cell| lookup(cell).is_some()).count()
+                    }
+                    Expr::Reference(cell) => usize::from(lookup(*cell).is_some()),
+                    _ => 1,
+                })
+                .sum();
+            Ok(Value::Number(count as f64))
         }
         (Concat, _) => {
             let mut text = String::new();
@@ -176,14 +181,14 @@ fn call<'a>(
 
 fn visit_args<'a>(
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> &'a Value,
+    lookup: &impl Fn(Cell) -> Option<&'a Value>,
     mut step: impl FnMut(FormulaResult) -> Result<(), FormulaError>,
 ) -> Result<(), FormulaError> {
     for arg in args {
         match arg {
             Expr::Range(range) => {
                 for cell in range.cells() {
-                    step(checked(lookup(cell).clone()))?;
+                    step(reference(cell, lookup))?;
                 }
             }
             _ => step(eval(arg, lookup))?,
@@ -195,7 +200,7 @@ fn visit_args<'a>(
 fn aggregate<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> &'a Value,
+    lookup: &impl Fn(Cell) -> Option<&'a Value>,
 ) -> FormulaResult {
     let mut count = 0.0;
     let mut total = 0.0;
@@ -229,7 +234,7 @@ fn round(number: f64, places: i32) -> FormulaResult {
     let exponent: i32 = exponent.parse().expect("scientific exponent");
     let drop = digits.len() as i32 - 1 - exponent - places;
     if drop <= 0 {
-        return finite(number);
+        return finite(if number == 0.0 { 0.0 } else { number });
     }
     if drop > digits.len() as i32 {
         return finite(0.0);
@@ -237,6 +242,9 @@ fn round(number: f64, places: i32) -> FormulaResult {
     let significand: u64 = digits.parse().expect("decimal significand");
     let divisor = 10_u64.pow(drop as u32);
     let rounded = (significand + divisor / 2) / divisor;
+    if rounded == 0 {
+        return finite(0.0);
+    }
     let scaled: f64 = format!("{rounded}e{}", -places)
         .parse()
         .map_err(|_| FormulaError::Value)?;

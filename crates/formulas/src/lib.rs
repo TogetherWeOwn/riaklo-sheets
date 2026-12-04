@@ -177,7 +177,10 @@ impl Sheet {
 
     /// Return the value as of the most recent recalculation.
     pub fn value(&self, address: &str) -> Result<&Value, FormulaError> {
-        Ok(self.cached(self.address(address)?))
+        Ok(self
+            .values
+            .get(&self.address(address)?)
+            .unwrap_or(&Value::Blank))
     }
 
     /// Recalculate the edited cells and their transitive dependents. Returns
@@ -236,10 +239,6 @@ impl Sheet {
         Ok(cell)
     }
 
-    fn cached(&self, cell: Cell) -> &Value {
-        self.values.get(&cell).unwrap_or(&Value::Blank)
-    }
-
     fn dependencies(&self, cell: Cell) -> &[Cell] {
         self.formulas
             .get(&cell)
@@ -248,14 +247,13 @@ impl Sheet {
 
     fn evaluate_ready(&mut self, ready: &mut Vec<Cell>, pending: &mut HashMap<Cell, usize>) {
         while let Some(cell) = ready.pop() {
-            let value = match self.formulas.get(&cell) {
-                Some(formula) => eval::evaluate(&formula.expression, &|cell| self.cached(cell)),
-                None => self.literals.get(&cell).cloned().unwrap_or(Value::Blank),
-            };
-            if value == Value::Blank {
-                self.values.remove(&cell);
-            } else {
+            if let Some(formula) = self.formulas.get(&cell) {
+                let value = eval::evaluate(&formula.expression, &|cell| self.values.get(&cell));
                 self.values.insert(cell, value);
+            } else if let Some(value) = self.literals.get(&cell) {
+                self.values.insert(cell, value.clone());
+            } else {
+                self.values.remove(&cell);
             }
             self.release_followers(cell, ready, pending);
         }

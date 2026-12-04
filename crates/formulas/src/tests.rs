@@ -29,7 +29,7 @@ fn aggregates_rectangles_in_either_direction_and_mixed_arguments() {
             ("B9", "8"),
             ("A9", "text"),
             ("AA1", "12"),
-            ("C1", "=SUM(b9:a1, 1, AA1)"),
+            ("C1", "=SUM( b9 : a1 , 1, AA1)"),
             ("C2", "=AVERAGE(A1:B9)"),
             ("C3", "=min(A1:B9, 0)"),
             ("C4", "=MAX(A1:B9)"),
@@ -59,7 +59,7 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
     use Value::{Boolean, Number, Text};
 
     let sheet = sheet(
-        12,
+        13,
         4,
         &[
             ("A1", "-1.235"),
@@ -82,6 +82,7 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
             ("B10", "=ROUND(1.005, 2)"),
             ("B11", "=ROUND(-1.005, 2)"),
             ("B12", "=ROUND(1e300, 30)"),
+            ("B13", "=ROUND(-0.4, 0)"),
         ],
     );
     assert_values(
@@ -104,6 +105,17 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
             ("B12", Number(1e300)),
         ],
     );
+    assert_eq!(sheet.value("B13").unwrap().to_string(), "0");
+}
+
+#[test]
+fn counta_counts_formula_cells_with_blank_results() {
+    let mut sheet = sheet(4, 3, &[("B1", "=A1"), ("C1", "=COUNTA(B1:B2,B1,A1)")]);
+    assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(2.0))]);
+
+    sheet.set("B1", "").unwrap();
+    assert_eq!(sheet.recalculate(), 2);
+    assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(0.0))]);
 }
 
 #[test]
