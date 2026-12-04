@@ -1,0 +1,6 @@
+main = ".svelte-kit/cloudflare-tmp/sveltekit.js"
+compatibility_date = "2026-12-04"
+
+[assets]
+directory = ".svelte-kit/cloudflare"
+binding = "ASSETS"

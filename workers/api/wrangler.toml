@@ -1,0 +1,24 @@
+name = "sheets-api-local"
+main = "build/index.js"
+compatibility_date = "2026-12-04"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[build]
+command = "worker-build --release -- --locked"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = true
+
+[vars]
+SHEETS_TEST_ENABLED = "false"
