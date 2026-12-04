@@ -12,6 +12,7 @@ pub enum CsvError {
     Rows,
     Columns,
     CellLength,
+    GuardedCellLength,
     Utf8,
     Quotes(usize, usize),
 }
@@ -25,6 +26,9 @@ impl fmt::Display for CsvError {
             Self::CellLength => {
                 out.write_str("CSV cells can contain up to 4,096 UTF-16 code units.")
             }
+            Self::GuardedCellLength => out.write_str(
+                "Shorten cells that start like formulas to 4,095 UTF-16 code units before exporting.",
+            ),
             Self::Utf8 => out.write_str("Choose a CSV file encoded as UTF-8."),
             Self::Quotes(row, column) => {
                 write!(out, "Fix the CSV quotation at row {row}, column {column}.")
@@ -43,11 +47,8 @@ enum Field {
     Closed,
 }
 
-fn check_cell(field: &str) -> Result<(), CsvError> {
-    if field.len() > MAX_CELL_LENGTH && field.encode_utf16().count() > MAX_CELL_LENGTH {
-        return Err(CsvError::CellLength);
-    }
-    Ok(())
+fn cell_fits(field: &str, limit: usize) -> bool {
+    field.len() <= limit || field.encode_utf16().count() <= limit
 }
 
 /// Read RFC 4180 fields and CRLF records, also accepting LF and CR records.
@@ -103,7 +104,9 @@ pub fn import(bytes: &[u8]) -> Result<Vec<Vec<String>>, CsvError> {
         if state == Field::Quoted {
             return Err(CsvError::Quotes(rows.len() + 1, row.len() + 1));
         }
-        check_cell(&field)?;
+        if !cell_fits(&field, MAX_CELL_LENGTH) {
+            return Err(CsvError::CellLength);
+        }
         row.push(field);
         if next_field && chars.peek().is_none() {
             if row.len() == MAX_COLUMNS {
@@ -143,12 +146,19 @@ pub fn export(rows: &[Vec<String>]) -> Result<String, CsvError> {
                 output.push(',');
             }
             let field = row.get(column).map_or("", String::as_str);
-            check_cell(field)?;
+            let guarded = needs_guard(field);
+            if !cell_fits(field, MAX_CELL_LENGTH - usize::from(guarded)) {
+                return Err(if guarded {
+                    CsvError::GuardedCellLength
+                } else {
+                    CsvError::CellLength
+                });
+            }
             let quoted = field.contains([',', '"', '\r', '\n']) || field.starts_with('\u{feff}');
             if quoted {
                 output.push('"');
             }
-            if needs_guard(field) {
+            if guarded {
                 output.push('\'');
             }
             if quoted {

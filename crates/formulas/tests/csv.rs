@@ -104,3 +104,15 @@ fn reports_each_limit_and_accepts_the_boundaries() {
     let large_grid = vec![vec!["x".repeat(4096); MAX_COLUMNS]; 10];
     assert_eq!(export(&large_grid), Err(CsvError::Size));
 }
+
+#[test]
+fn reserves_space_for_the_guard_in_exported_cells() {
+    let field = format!("@{}", "🫖".repeat(2047));
+    let expected = vec![vec![format!("'{field}")]];
+    let encoded = export(&[vec![field.clone()]]).unwrap();
+    assert_eq!(import(encoded.as_bytes()).unwrap(), expected);
+    assert_eq!(
+        export(&[vec![format!("{field}x")]]),
+        Err(CsvError::GuardedCellLength)
+    );
+}

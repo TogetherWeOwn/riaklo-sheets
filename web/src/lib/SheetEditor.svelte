@@ -42,16 +42,23 @@
     else delete sheet.cells[key];
   }
 
+  function addRow() {
+    sheet.rows++;
+    page = Math.floor((sheet.rows - 1) / rowsPerPage);
+  }
+
   async function convert(operation: 'import' | 'export', input: BodyInit) {
     const response = await fetch('/' + operation, {
       method: 'POST', headers: { accept: 'application/json' }, body: input
     });
     if (response.ok) return response;
     const problem = await response.json().catch(() => null);
+    const problemId = problem && typeof problem === 'object' && 'requestId' in problem
+      && typeof problem.requestId === 'string' ? problem.requestId : requestId;
     csvError = {
       message: problem && typeof problem === 'object' && 'message' in problem
         && typeof problem.message === 'string' ? problem.message : 'CSV conversion failed. Try again.',
-      requestId: response.headers.get('x-request-id') ?? requestId
+      requestId: response.headers.get('x-request-id') ?? problemId
     };
   }
 
@@ -181,7 +188,7 @@
   </div>
   {#if signedIn}
     <div class="toolbar">
-      <button type="button" disabled={locked || sheet.rows >= maxRows} onclick={() => sheet.rows++}>Add row</button>
+      <button type="button" disabled={locked || sheet.rows >= maxRows} onclick={addRow}>Add row</button>
       <button type="button" disabled={locked || sheet.columns >= maxColumns} onclick={() => sheet.columns++}>Add column</button>
     </div>
     <div class="toolbar import">
