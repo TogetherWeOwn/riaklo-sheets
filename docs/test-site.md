@@ -19,3 +19,11 @@ CSV import replaces the editable grid and requires a save to publish it. The edi
 Run `cargo run --locked -p sheet-formulas --release --example csv_import_p95` to measure the Rust import. It uses 100 measured iterations after ten warmups with 10,000 rows of synthetic UTF-8 data, quoted commas, escaped quotes, and embedded CRLF. The budget is 100 ms p95 for parsing to a grid in the optimized native build.
 
 CI mints a short-lived GitHub App token scoped to contents read on the shared core repository for each Rust and web job. Configure `CORE_APP_CLIENT_ID` and `CORE_APP_PRIVATE_KEY` in both the Actions and Dependabot secret stores.
+
+## Permission matrix
+
+Use the row slug `sheetsperm`, isolated D1 databases, and a disposable S3-compatible fixture endpoint. On the test API Worker, add `global_fetch_strictly_public` so its signed S3 requests can reach a fixture Worker in the same Cloudflare account. Apply the sheet-ID migration while the test editor is disabled. The migration keeps each existing owner, revision, and snapshot key.
+
+Use the real core account and billing APIs from an isolated issuer with Sheets enabled in its synthetic catalog. Prepare four synthetic sessions: `owner` and `other` have Sheets access and export grants, `unentitled` has neither, and `revoked` has an invalid core access token. Keep the fixture JSON private. Its `key` is the base64url cookie key for this site, `tokens` maps those four fixture subjects to their core access tokens, and `sha` is the Sheets commit under test. From `web`, set `SHEETS_PERMISSIONS_ORIGIN` to the lane's web origin and `SHEETS_PERMISSIONS_FIXTURES` to the fixture file path, then run `node --test tests/permissions.test.mjs`.
+
+An entitled owner can open or update their sheet and download its saved CSV. Draft CSV needs both read and export grants. An export-only owner can still download the retained snapshot. A closing account can read and export with its grants. Any attempt to edit or import into it is denied. A foreign or missing sheet ID returns the same 403 for an entitled caller, before any storage I/O. Sweep the entire lane after recording proof.

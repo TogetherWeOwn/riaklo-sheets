@@ -1,12 +1,17 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { signedInSubject } from './account';
+import { sheetMember } from './account';
+import { sheetHeaders, unavailableSheet } from './sheet';
 import { failRequest, preview } from './platform';
 
-export async function csvSubject(event: RequestEvent) {
+export async function csvSubject(event: RequestEvent, permission: 'import' | 'draft' | 'saved') {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
-  const subject = await signedInSubject(event);
-  if (!subject) failRequest(event, 401, 'Sign in before importing or exporting CSV.');
-  return subject;
+  const member = await sheetMember(event);
+  if (!member) failRequest(event, 401, 'Sign in before importing or exporting CSV.');
+  const allowed = permission === 'import'
+    ? member.canEdit
+    : member.canExport && (permission === 'saved' || member.canRead);
+  if (!allowed) failRequest(event, 403, unavailableSheet);
+  return member.subject;
 }
 
 export async function convertCsv(
@@ -16,11 +21,9 @@ export async function convertCsv(
   if (!binding) failRequest(event, 503, 'CSV tools are temporarily unavailable.');
   const response = await binding.fetch('https://sheets.internal/csv/' + operation, {
     method: 'POST', body,
-    headers: {
-      'x-sheet-subject': subject,
-      'x-request-id': event.locals.requestId
-    }
+    headers: sheetHeaders(event, subject)
   });
+  if (response.status === 403) failRequest(event, 403, unavailableSheet);
   if (response.status === 400 || response.status === 413) {
     const detail = await response.text();
     const requestIdSuffix = '\nRequest ID ' + event.locals.requestId;

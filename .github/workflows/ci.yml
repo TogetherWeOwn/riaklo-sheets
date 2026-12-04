@@ -106,9 +106,11 @@ jobs:
       - run: node --test tests/sheet.test.ts
       - run: npm run check
       - run: npm run build
-      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run
+      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run --outdir "$RUNNER_TEMP/sheets-web-worker"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: api-worker
           path: workers/api/build/
       - run: node --test tests/support.test.mjs
+      - name: Exercise sheet permissions with D1 and synthetic services
+        run: SHEETS_WEB_BUNDLE="$RUNNER_TEMP/sheets-web-worker" node --test tests/permissions.test.mjs

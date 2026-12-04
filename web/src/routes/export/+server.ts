@@ -16,13 +16,13 @@ async function download(event: RequestEvent, subject: string, body: BodyInit | n
 }
 
 export const GET: RequestHandler = async (event) => {
-  const subject = await csvSubject(event);
+  const subject = await csvSubject(event, 'saved');
   const saved = await readSheet(event, subject);
   if (!saved) failRequest(event, 404, 'Save a sheet before exporting.');
   return download(event, subject, JSON.stringify(exportRows(saved.sheet, true)));
 };
 
 export const POST: RequestHandler = async (event) => {
-  const subject = await csvSubject(event);
+  const subject = await csvSubject(event, 'draft');
   return download(event, subject, event.request.body);
 };
