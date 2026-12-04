@@ -1,0 +1,25 @@
+import { error, type RequestEvent } from '@sveltejs/kit';
+
+export interface WorkerEnv {
+  APP_NAME?: string;
+  SHEETS_TEST_ENABLED?: string;
+  SHEETS_ORIGIN?: string;
+  CORE_ISSUER?: string;
+  CORE_CLIENT_ID?: string;
+  CORE_AUTH?: Fetcher;
+  SHEETS_COOKIE_KEY?: string;
+  CF_WEB_ANALYTICS_TOKEN?: string;
+  GIT_SHA?: string;
+  SHEETS?: Fetcher;
+}
+
+export function preview(event: RequestEvent) {
+  const env = event.platform?.env;
+  return env?.SHEETS_TEST_ENABLED === 'true'
+    && env.SHEETS_ORIGIN === event.url.origin
+    && /^ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);
+}
+
+export function failRequest(event: RequestEvent, status: number, message: string): never {
+  error(status, { message, requestId: event.locals.requestId });
+}
