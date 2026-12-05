@@ -23,6 +23,7 @@
   {#if !signedIn}
     <form method="POST" action="/auth/start"><button>Sign in</button></form>
   {/if}
+  {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
   {#if signedIn || form?.message}
     {#key data.saved?.revision}
       <SheetEditor saved={saved ?? null} form={form?.message ? form : null} requestId={data.requestId}

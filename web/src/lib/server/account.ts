@@ -5,6 +5,7 @@ import {
 } from 'openid-client';
 import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import type { RequestEvent } from '@sveltejs/kit';
+import { admitMember } from './release-controls';
 import { failRequest } from './platform';
 
 const flowCookie = '__Host-sheet-signin';
@@ -99,7 +100,11 @@ export async function finishSignIn(event: RequestEvent) {
   const subject = tokens.claims()?.sub;
   if (!subject || !tokens.expires_in || tokens.expires_in < 1) throw new Error('Invalid core session');
   await fetchUserInfo(config, tokens.access_token, subject);
+  const member = await loadMember(event, subject, tokens.access_token);
+  if (!member) throw new Error('Invalid core session');
+  if (!await admitMember(event, subject, member.canEdit)) return false;
   await seal(event, sessionCookie, { subject, token: tokens.access_token }, Math.min(tokens.expires_in, 3600));
+  return true;
 }
 
 export function signOut(event: RequestEvent) {
@@ -135,19 +140,23 @@ function appList(value: unknown): value is string[] {
 export async function sheetMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
+  return loadMember(event, session.subject, session.token);
+}
 
-  const account = await accountApi(event, '/api/v1/account-session', session.token) as {
+async function loadMember(event: RequestEvent, subject: string, token: string) {
+
+  const account = await accountApi(event, '/api/v1/account-session', token) as {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null | undefined;
   if (account === undefined) return null;
   const deadline = account?.delete_after;
-  if (!account || !session.subject || account.sub !== session.subject ||
+  if (!account || account.sub !== subject ||
       typeof account.account_id !== 'string' || !account.account_id ||
       (deadline !== null && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline <= 0))) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const entitlements = await accountApi(event, '/billing/v1/entitlements', session.token) as {
+  const entitlements = await accountApi(event, '/billing/v1/entitlements', token) as {
     account_id?: unknown; apps?: unknown; export_apps?: unknown;
   } | null | undefined;
   if (entitlements === undefined) return null;
@@ -158,7 +167,7 @@ export async function sheetMember(event: RequestEvent) {
 
   const canRead = entitlements.apps.includes('sheets');
   return {
-    subject: session.subject,
+    subject,
     canRead,
     canEdit: canRead && deadline === null,
     canExport: entitlements.export_apps.includes('sheets')
