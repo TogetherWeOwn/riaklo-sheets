@@ -60,6 +60,14 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
 
   await status(/^Unsaved changes$/).waitFor();
   await tabTo(page, create);
+  await page.route(url => url.search === '?/save', route => route.abort('failed'), { times: 1 });
+  await page.keyboard.press('Enter');
+  const failure = page.getByRole('alert').filter({ hasText: 'Create sheet failed.' });
+  await failure.waitFor();
+  assert.match(await failure.textContent(), /Request ID [a-f0-9-]{36}/);
+  assert.equal(await field('B1').inputValue(), '42');
+  const retry = page.getByRole('button', { name: 'Retry creating sheet', exact: true });
+  await assertFocused(retry);
   const allowSave = holdNextSave();
   try {
     await page.keyboard.press('Enter');

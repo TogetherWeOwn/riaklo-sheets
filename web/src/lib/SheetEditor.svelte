@@ -28,6 +28,9 @@
   let csvError = $state<{ message: string; requestId: string }>();
   let gridStatus = $state('');
   let saving = $state(false);
+  let saveRequestError = $state<string>();
+  const saveErrorId = $derived(saveRequestError ?? form?.requestId);
+  const saveError = $derived(saveRequestError ? 'The save could not be confirmed. Try again or reopen the saved sheet.' : form?.message);
   let converting = $state<'import' | 'export'>();
   let ready = $state(false);
   const busy = $derived(!ready || saving || !!converting);
@@ -44,7 +47,7 @@
   const values = $derived(evaluate(sheet));
   const hasFormulaErrors = $derived([...values.values()].some((value) => typeof value === 'object'));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
-  const saveStatus = $derived(saving ? 'Saving…' : form?.message ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
+  const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
   onMount(() => { ready = true; });
 
@@ -53,9 +56,14 @@
     const submitted = $state.snapshot(sheet);
     const confirm = onConfirmed;
     formData.set('confirmation', 'inline');
+    saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
       try {
+        if (result.type === 'error') {
+          saveRequestError = result.error?.requestId ?? crypto.randomUUID();
+          return;
+        }
         if (result.type === 'success' && result.data?.savedHead) {
           const head = result.data.savedHead as Pick<NonNullable<Props['saved']>, 'id' | 'revision'>;
           confirm({ ...head, sheet: submitted });
@@ -227,13 +235,13 @@
   <div class="toolbar">
     {#if canEdit}
       <button type="submit" disabled={!ready || oversized} aria-disabled={readonly || oversized}>
-        {form?.retrySave ? (form.revision ? 'Retry save' : 'Retry creating sheet') : saved ? 'Save changes' : 'Create sheet'}
+        {saveRequestError || form?.retrySave ? (revision ? 'Retry save' : 'Retry creating sheet') : saved ? 'Save changes' : 'Create sheet'}
       </button>
     {:else if saved}
       <p>Read-only</p>
     {/if}
     {#if canExport}<button type="button" disabled={!ready} aria-disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
-    {#if saved && canViewVersions && !dirty && !saving && !form?.message}
+    {#if saved && canViewVersions && !dirty && !saving && !saveError}
       <a href={`/versions?sheet=${saved.id}`}>Version history</a>
     {/if}
     {#if saved && canExport}
@@ -242,8 +250,8 @@
     {/if}
   </div>
   <p class="feedback" role="status">{saveStatus}</p>
-  <p class="feedback" role="alert">{#if form?.message}{form.revision ? 'Save failed.' : 'Create sheet failed.'} {form.message} Request ID <code>{form.requestId}</code>{/if}</p>
-  {#if form?.message}
+  <p class="feedback" role="alert">{#if saveError}{revision ? 'Save failed.' : 'Create sheet failed.'} {saveError} Request ID <code>{saveErrorId}</code>{/if}</p>
+  {#if saveError}
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}
   {#if oversized && canEdit}
