@@ -1,3 +1,5 @@
+mod lifecycle;
+
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,14 @@ struct Workspace {
 impl Workspace {
     fn new(env: &Env, subject: &str) -> Result<Self> {
         let issuer = env.var("CORE_ISSUER")?.to_string();
+        let mut digest = Sha256::new();
+        digest.update(issuer.as_bytes());
+        digest.update([0]);
+        digest.update(subject.as_bytes());
+        Self::for_owner(env, format!("{:x}", digest.finalize()))
+    }
+
+    fn lane_prefix(env: &Env) -> Result<String> {
         let lane = env.var("TEST_LANE")?.to_string();
         if !lane.starts_with("sheets")
             || lane.len() > 32
@@ -37,13 +47,15 @@ impl Workspace {
         {
             return Err("Invalid lane".into());
         }
-        let mut digest = Sha256::new();
-        digest.update(issuer.as_bytes());
-        digest.update([0]);
-        digest.update(subject.as_bytes());
-        let owner = format!("{:x}", digest.finalize());
+        Ok(format!("lanes/{lane}/sheets/"))
+    }
+
+    fn for_owner(env: &Env, owner: String) -> Result<Self> {
+        if owner.len() != 64 || !owner.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Invalid owner scope".into());
+        }
         Ok(Self {
-            prefix: format!("lanes/{lane}/sheets/{owner}"),
+            prefix: format!("{}{owner}", Self::lane_prefix(env)?),
             owner,
             db: env.d1("SHEETS_DB")?,
         })
@@ -55,7 +67,7 @@ impl Workspace {
 
     async fn head(&self) -> Result<Option<Head>> {
         self.db
-            .prepare("SELECT id, revision FROM sheets WHERE owner = ?")
+            .prepare("SELECT id, revision FROM sheets WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)")
             .bind(&[self.owner.clone().into()])?
             .first(None)
             .await
@@ -72,10 +84,21 @@ impl Workspace {
         Response::from_json(&Sheet { id, revision, body })
     }
 
-    async fn save(&self, env: &Env, head: Option<Head>, body: Vec<u8>) -> Result<Response> {
+    async fn save(
+        &self,
+        env: &Env,
+        head: Option<Head>,
+        body: Vec<u8>,
+        deadline: i64,
+    ) -> Result<Response> {
         let revision = Uuid::new_v4();
-        // Keep the previous object intact until (and after) the head changes.
-        // Old and unpublished objects stay in the disposable test-lane prefix.
+        if !self
+            .reserve_write(revision, head.as_ref().map(|head| head.revision), deadline)
+            .await?
+        {
+            return Response::error("The save could not start. Reopen the editor.", 409);
+        }
+        // Keep the reservation until the object write is known to have settled.
         storage(env)?
             .put(
                 &env.var("KOFRA_BUCKET")?.to_string(),
@@ -90,14 +113,28 @@ impl Workspace {
         let write = match head {
             Some(head) => self
                 .db
-                .prepare("UPDATE sheets SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ? AND id = ? AND revision = ?")
+                .prepare("UPDATE sheets SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND id = ?3 AND revision = ?4
+                  AND EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
+                  AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2) RETURNING id, revision")
                 .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
             None => self
                 .db
-                .prepare("INSERT INTO sheets (id, revision, owner) VALUES (?, ?, ?) ON CONFLICT(owner) DO NOTHING")
-                .bind(&[Uuid::new_v4().to_string().into(), revision.clone().into(), self.owner.clone().into()])?,
+                .prepare("INSERT INTO sheets (id, revision, owner) SELECT ?3, ?1, ?2 WHERE EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
+                  AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2)
+                  ON CONFLICT(owner) DO NOTHING RETURNING id, revision")
+                .bind(&[revision.clone().into(), self.owner.clone().into(), Uuid::new_v4().to_string().into()])?,
         };
-        if write.run().await?.meta()?.and_then(|meta| meta.changes) != Some(1) {
+        let release = self.release_write(&revision)?;
+        let retire = self.retire_write(&revision)?;
+        let result = match self.db.batch(vec![write, release, retire]).await {
+            Ok(results) => results,
+            Err(problem) => {
+                // The PUT completed. Keep the failed write on the expiry list.
+                let _ = self.retire_write(&revision)?.run().await;
+                return Err(problem);
+            }
+        };
+        if result[0].results::<Head>()?.is_empty() {
             return Response::error("A newer revision exists.", 409);
         }
         Response::from_json(&HeadResponse { revision })
@@ -124,13 +161,14 @@ struct HeadResponse {
     revision: String,
 }
 
+fn enabled(env: &Env) -> bool {
+    env.var("SHEETS_TEST_ENABLED")
+        .is_ok_and(|value| value.to_string() == "true")
+}
+
 async fn route(mut req: Request, env: &Env) -> Result<Response> {
     let csv = matches!(req.path().as_str(), "/csv/import" | "/csv/export");
-    if (req.path() != "/sheet" && !csv)
-        || !env
-            .var("SHEETS_TEST_ENABLED")
-            .is_ok_and(|value| value.to_string() == "true")
-    {
+    if (req.path() != "/sheet" && !csv) || !enabled(env) {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
@@ -147,6 +185,26 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         return crate::csv::convert(req).await;
     }
     let workspace = Workspace::new(env, &subject)?;
+    if req.method() == Method::Delete {
+        if !lifecycle::enabled(env) {
+            return Response::error("Deletion is unavailable.", 404);
+        }
+        let Some(deadline) = lifecycle::write_deadline(&req)? else {
+            return Response::error("Reload the editor before deleting.", 409);
+        };
+        let target = req
+            .headers()
+            .get("x-sheet-id")?
+            .and_then(|id| Uuid::parse_str(&id).ok());
+        let expected = req
+            .headers()
+            .get("if-match")?
+            .and_then(|revision| Uuid::parse_str(&revision).ok());
+        let (Some(target), Some(expected)) = (target, expected) else {
+            return Response::error("Select a saved revision before deleting.", 400);
+        };
+        return workspace.delete(env, target, expected, deadline).await;
+    }
     let head = workspace.head().await?;
     if let Some(target) = target {
         // Look up only the caller's row. Foreign and missing IDs get the same
@@ -168,6 +226,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             None => Response::from_json(&None::<Sheet>),
         },
         Method::Put => {
+            let Some(deadline) = lifecycle::write_deadline(&req)? else {
+                return Response::error("Reload the editor before saving.", 409);
+            };
             let expected = req.headers().get("if-match")?;
             let expected = match expected.as_deref() {
                 Some("") | None => None,
@@ -183,7 +244,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
                 return Response::error("Sheet exceeds the size limit.", 400);
             }
-            workspace.save(env, head, body).await
+            workspace.save(env, head, body, deadline).await
         }
         _ => Response::error("Method not allowed.", 405),
     }

@@ -131,7 +131,10 @@
       <p>Read-only</p>
     {/if}
     {#if canExport}<button type="button" disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
-    {#if saved && canExport}<a href={'/export' + sheetQuery} download>Export saved CSV</a>{/if}
+    {#if saved && canExport}
+      <a href={'/export' + sheetQuery} download>Export saved CSV</a>
+      <a href={`/export?format=json&sheet=${saved.id}`} download>Export saved JSON with formulas</a>
+    {/if}
     <p role="status">{saving ? 'Saving…' : converting === 'import' ? 'Importing CSV…' : converting === 'export' ? 'Preparing CSV…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</p>
   </div>
   {#if form?.message}

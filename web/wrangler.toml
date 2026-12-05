@@ -25,3 +25,4 @@ enabled = true
 [vars]
 APP_NAME = "Riaklo Sheets"
 SHEETS_TEST_ENABLED = "false"
+DATA_LIFECYCLE_ENABLED = "false"
