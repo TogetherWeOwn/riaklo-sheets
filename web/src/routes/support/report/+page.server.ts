@@ -1,7 +1,6 @@
-import { validRequestId } from '../../../lib/support';
+import { supportIntakeHref } from 'suite-web-shell/support-navigation';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = ({ url }) => {
-  const requestId = url.searchParams.get('requestId') ?? '';
-  return { requestId: validRequestId(requestId) ? requestId : '' };
-};
+export const load: PageServerLoad = ({ locals }) => ({
+  intakeHref: supportIntakeHref(locals.env.SUPPORT_INTAKE_ENABLED, locals.env.SUPPORT_REPORT_ORIGIN)
+});

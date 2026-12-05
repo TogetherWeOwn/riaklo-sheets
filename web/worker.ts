@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
-import { reportProblemHref } from './src/lib/support';
+import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import type { WorkerEnv } from './src/lib/server/platform';
 // @ts-expect-error The adapter writes this module at build time.
 import app from './.svelte-kit/cloudflare/worker/index.js';
@@ -20,6 +20,8 @@ function failure(status: number) {
 export default {
   async fetch(request, env, ctx) {
     const id = crypto.randomUUID();
+    const cleanup = cleanSupportUrl(request, id);
+    if (cleanup) return cleanup;
     const headers = new Headers(request.headers);
     headers.set('x-request-id', id);
     let response: Response;
@@ -61,8 +63,6 @@ export default {
     if (!response.body || !response.headers.get('content-type')?.startsWith('text/html')) return response;
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
-    }).on('[data-report-problem]', {
-      element(element) { element.setAttribute('href', reportProblemHref(id)); }
     });
     const token = env.CF_WEB_ANALYTICS_TOKEN;
     if (token && /^[a-f\d]{32}$/i.test(token)) {
