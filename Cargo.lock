@@ -838,6 +838,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sheet-formulas",
+ "suite-core",
  "uuid",
  "worker",
 ]
@@ -879,6 +880,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "suite-core"
+version = "0.1.1"
+source = "git+https://github.com/TogetherWeOwn/riaklo.git?tag=suite-core-v0.1.1#6c863930702a101f16bb88afa5503f355fdfae0b"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

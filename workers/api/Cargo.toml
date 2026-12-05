@@ -14,5 +14,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sheet-formulas = { path = "../../crates/formulas" }
 sha2 = "0.10"
+suite-core = { git = "https://github.com/TogetherWeOwn/riaklo.git", tag = "suite-core-v0.1.1" }
 uuid = { version = "1", features = ["v4", "js", "serde"] }
 worker = { version = "0.9", features = ["d1"] }

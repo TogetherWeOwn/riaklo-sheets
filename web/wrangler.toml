@@ -43,3 +43,13 @@ DATA_LIFECYCLE_ENABLED = "false"
 [[env.production.services]]
 binding = "SHEETS"
 service = "sheets-api"
+
+[[ratelimits]]
+name = "SIGNIN_RATE_LIMIT"
+namespace_id = "21400"
+simple = { limit = 20, period = 60 }
+
+[[env.production.ratelimits]]
+name = "SIGNIN_RATE_LIMIT"
+namespace_id = "21401"
+simple = { limit = 20, period = 60 }

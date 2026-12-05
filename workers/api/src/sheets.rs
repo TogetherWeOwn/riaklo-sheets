@@ -3,6 +3,7 @@ mod lifecycle;
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use uuid::Uuid;
 use worker::*;
 
@@ -273,5 +274,11 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .headers_mut()
         .set("x-request-id", &request_id.to_string())?;
     response.headers_mut().set("cache-control", "no-store")?;
+    for (name, value) in RESPONSE_HEADERS {
+        response.headers_mut().set(name, value)?;
+    }
+    response
+        .headers_mut()
+        .set("content-security-policy", LOCKED_CSP)?;
     Ok(response)
 }

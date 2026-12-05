@@ -13,6 +13,53 @@ const save = (text, revision = '') => new URLSearchParams({ body: grid(text), re
 const draftCsv = JSON.stringify([['Draft fixture']]);
 const uuid = '[a-f0-9-]{36}';
 
+const checkAuthCookie = (response, name, expiresImmediately = false) => {
+  const cookie = response.headers.get('set-cookie') ?? '';
+  assert.match(cookie, new RegExp(`^__Host-sheet-${name}=`));
+  for (const flag of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) {
+    assert.ok(cookie.split('; ').includes(flag), flag);
+  }
+  assert.doesNotMatch(cookie, /;\s*Domain=/i);
+  if (expiresImmediately) assert.match(cookie, /; Max-Age=0(?:;|$)/i);
+};
+
+async function checkSignInEdge(mf, origin, issuer) {
+  const homepage = await mf.dispatchFetch(origin);
+  assert.equal(homepage.status, 200);
+  assert.ok(homepage.headers.get('content-security-policy')?.split('; ').includes(`form-action 'self' ${issuer}`));
+  await homepage.body.cancel();
+
+  const auth = (step, method) => mf.dispatchFetch(origin + '/auth/' + step, {
+    method,
+    redirect: 'manual',
+    headers: { origin, accept: 'text/html' }
+  });
+  for (const [step, method, cookie] of [
+    ['start', 'POST', 'signin'],
+    ['callback', 'GET', 'signin']
+  ]) {
+    const allowed = await auth(step, method);
+    assert.equal(allowed.status, 303);
+    checkAuthCookie(allowed, cookie, step === 'callback');
+    if (step === 'start') {
+      const authorization = new URL(allowed.headers.get('location'));
+      assert.equal(authorization.origin, issuer);
+      assert.equal(authorization.pathname, '/authorize');
+      assert.equal(authorization.searchParams.get('redirect_uri'), origin + '/auth/callback');
+    }
+    const blocked = await auth(step, method);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get('retry-after'), '60');
+    assert.equal(blocked.headers.get('set-cookie'), null);
+    const id = blocked.headers.get('x-request-id');
+    assert.ok(id && (await blocked.text()).includes(id));
+  }
+
+  const signOut = await auth('signout', 'POST');
+  assert.equal(signOut.status, 303);
+  checkAuthCookie(signOut, 'session', true);
+}
+
 async function matrixClient(origin, fetchWorker, fixtures) {
   const cookies = new Map();
   for (const [member, token] of Object.entries(fixtures.tokens)) {
@@ -152,6 +199,7 @@ if (remote) {
           ],
           compatibilityDate: '2026-12-04',
           compatibilityFlags: ['enable_ctx_exports'],
+          ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },
           bindings: {
             DATA_LIFECYCLE_ENABLED: 'true', SHEETS_TEST_ENABLED: 'true', SHEETS_ORIGIN: origin, CORE_ISSUER: issuer,
             CORE_CLIENT_ID: 'matrix', SHEETS_COOKIE_KEY: key
@@ -257,6 +305,7 @@ if (remote) {
       await migrate('0003_data_lifecycle.sql');
 
       const tokens = { owner: 'owner', other: 'other', unentitled: 'unentitled', revoked: 'revoked', mismatched: 'other' };
+      await checkSignInEdge(mf, origin, issuer);
       const call = await matrixClient(origin, mf.dispatchFetch.bind(mf), { key, tokens });
       const { read, edit, csv, upload, revision } = await permissionMatrix(call, { legacyId, storageRequests: () => storageRequests });
 
