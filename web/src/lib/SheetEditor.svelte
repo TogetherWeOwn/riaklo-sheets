@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { importCsv } from './csv';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
@@ -22,12 +22,15 @@
   let fileError = $state('');
   let saving = $state(false);
   let importing = $state(false);
-  const locked = $derived(saving || importing || !signedIn);
+  let ready = $state(false);
+  const locked = $derived(!ready || saving || importing || !signedIn);
   const body = $derived(JSON.stringify(sheet));
   const oversized = $derived(new TextEncoder().encode(body).length > maxSheetBytes);
   const values = $derived(evaluate(sheet));
   const hasFormulaErrors = $derived([...values.values()].some((value) => typeof value === 'object'));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
+
+  onMount(() => { ready = true; });
 
   function edit(key: string, value: string) {
     if (value) sheet.cells[key] = value;
@@ -60,6 +63,8 @@
 }}>
   <input type="hidden" name="body" value={body} />
   <input type="hidden" name="revision" value={revision} />
+
+  <noscript><p>Enable JavaScript to edit this sheet.</p></noscript>
 
   <div class="toolbar">
     <button type="submit" disabled={locked || oversized}>

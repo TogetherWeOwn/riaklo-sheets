@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
 import { chromium } from 'playwright';
 
 const [origin, issuer, sha, phase = 'save'] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/);
 assert.match(issuer, /^https:\/\/ts-[a-z\d-]+-issuer\.[a-z\d-]+\.workers\.dev$/);
 assert.match(sha, /^[a-f\d]{40}$/);
-assert.ok(['save', 'interrupt', 'recover'].includes(phase));
+assert.ok(['save', 'interrupt', 'recover', 'measure'].includes(phase));
 const session = readFileSync(0, 'utf8').trim();
 assert.match(session, /^[a-zA-Z0-9_-]{43}$/);
 
@@ -18,6 +20,9 @@ const header = (target) => target.getByRole('heading', { name: 'Your sheet' });
 const status = (target, message = 'Saved') => target.getByRole('status').filter({ hasText: new RegExp('^' + message + '$') });
 const save = (target, label = 'Save changes') => target.getByRole('button', { name: label, exact: true }).click();
 const assertCell = async (target, key, value) => assert.equal(await cell(target, key).inputValue(), value);
+const snapshot = (target) => target.locator('input[name="body"]').inputValue();
+const revision = (target) => target.locator('input[name="revision"]').inputValue();
+const sha256 = (body) => createHash('sha256').update(body).digest('hex');
 
 async function verifyHtml(response) {
   assert.equal(response.headers()['x-app-revision'], sha);
@@ -31,6 +36,51 @@ async function edit(target, key, value) {
   await status(target, 'Unsaved changes').waitFor();
 }
 
+async function reloadConfirmed(target, expectedRevision, expectedHash) {
+  await verifyHtml(await target.reload());
+  await status(target).waitFor();
+  assert.equal(await revision(target), expectedRevision, 'Reloaded revision changed');
+  assert.equal(sha256(await snapshot(target)), expectedHash, 'Reloaded snapshot hash differs');
+}
+
+async function saveConfirmed(target, label) {
+  const expectedHash = sha256(await snapshot(target));
+  const previous = await revision(target);
+  const start = performance.now();
+  await save(target, label);
+  const failure = target.getByRole('alert').filter({ hasText: /Save could not be confirmed|A newer revision exists/ });
+  await status(target).or(failure).first().waitFor();
+  if (await failure.isVisible()) throw new Error(await failure.innerText());
+  const durationMs = performance.now() - start;
+  const confirmedRevision = await revision(target);
+  assert.ok(confirmedRevision && confirmedRevision !== previous, 'Save did not advance the revision');
+  await reloadConfirmed(target, confirmedRevision, expectedHash);
+  return { confirmedRevision, expectedHash, durationMs };
+}
+
+async function abortUpload(target) {
+  const draft = JSON.parse(await snapshot(target));
+  draft.cells.A1 = 'Aborted upload';
+  const prefix = new URLSearchParams({ body: JSON.stringify(draft), revision: await revision(target) }).toString();
+  const cookie = (await context.cookies(origin)).map(({ name, value }) => `${name}=${value}`).join('; ');
+  assert.ok(cookie, 'Missing signed-in app session');
+  // Withhold the final field, even though the form prefix can already parse.
+  await new Promise((resolve, reject) => {
+    const aborted = new Error('Deliberately interrupted upload');
+    const request = httpsRequest(origin + '/?/save', {
+      method: 'POST',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(prefix + '&complete=1') }
+    }, (response) => {
+      request.destroy(new Error(`Incomplete upload received a response (${response.statusCode})`));
+    });
+    const deadline = setTimeout(() => request.destroy(new Error('Upload did not connect')), 10_000);
+    request.on('error', (error) => error === aborted ? resolve() : reject(error));
+    request.once('close', () => clearTimeout(deadline));
+    request.write(prefix, () => setTimeout(() => request.destroy(aborted), 250));
+  });
+}
+
 async function exportSaved(expected) {
   const csv = await context.request.get(origin + '/export');
   assert.equal(csv.status(), 200);
@@ -40,6 +90,7 @@ async function exportSaved(expected) {
 }
 
 const confirmed = '3,5,8,"Café, ""tea"""\r\n"two\nlines",,5,\r\n';
+const evidence = { origin, sha, phase, result: 'pass' };
 try {
   const rejected = await context.request.post(origin + '/auth/start', {
     headers: { Origin: 'https://example.test', Accept: 'text/html' }, form: {}
@@ -75,9 +126,18 @@ try {
       await edit(page, key, formula);
       await assertCell(page, key, result);
     }
-    await save(page, 'Create sheet');
-    await status(page).waitFor();
-    await verifyHtml(await page.reload());
+    await saveConfirmed(page, 'Create sheet');
+    const readOnly = await browser.newContext({ javaScriptEnabled: false });
+    try {
+      await readOnly.addCookies(await context.cookies(origin));
+      const viewer = await readOnly.newPage();
+      await viewer.goto(origin);
+      assert.equal(await cell(viewer, 'A1').inputValue(), '2');
+      assert.equal(await cell(viewer, 'A1').isEditable(), false);
+      assert.equal(await viewer.getByRole('button', { name: 'Save changes', exact: true }).isEnabled(), false);
+    } finally {
+      await readOnly.close();
+    }
     await assertCell(page, 'C1', '6');
     await cell(page, 'C1').focus();
     await assertCell(page, 'C1', '=B1');
@@ -85,6 +145,7 @@ try {
     const stale = await context.newPage();
     await stale.goto(origin);
     await status(stale).waitFor();
+    assert.equal(await revision(stale), await revision(page));
     await page.getByLabel('Import CSV').setInputFiles({
       name: 'synthetic.csv', mimeType: 'text/csv',
       buffer: Buffer.from('3,5,=SUM(A1:B1),"Café, ""tea"""\r\n"two\nlines",,=B1,\r\n')
@@ -93,38 +154,62 @@ try {
     await status(page, 'Unsaved changes').waitFor();
     await assertCell(page, 'C1', '8');
     await assertCell(page, 'D1', 'Café, "tea"');
-    await save(page);
-    await status(page).waitFor();
-    await verifyHtml(await page.reload());
+    const winner = await saveConfirmed(page);
     await assertCell(page, 'C1', '8');
     await assertCell(page, 'A2', 'two\nlines');
     await exportSaved(confirmed);
 
-    await edit(stale, 'A1', 'stale');
+    await edit(stale, 'B2', 'second-tab edit');
+    const rejectedHash = sha256(await snapshot(stale));
     await save(stale);
     const conflict = stale.getByRole('alert').filter({ hasText: 'A newer revision exists.' });
     await conflict.waitFor();
     assert.match(await conflict.innerText(), /Request ID [a-f\d-]{36}/);
-    await assertCell(stale, 'A1', 'stale');
+    assert.equal(await status(stale).isVisible(), false, 'Conflict was shown as saved');
+    assert.equal(sha256(await snapshot(stale)), rejectedHash, 'Conflict replaced the local draft');
     await exportSaved(confirmed);
-  } else {
-    await edit(page, 'A1', phase === 'interrupt' ? 'interrupted' : '9');
+
+    await reloadConfirmed(stale, winner.confirmedRevision, winner.expectedHash);
+    await edit(stale, 'B2', 'second-tab edit');
+    await saveConfirmed(stale);
+    // Restore the fixture used by the separately invoked interruption phase.
+    await edit(stale, 'B2', '');
+    const baseline = await saveConfirmed(stale);
+    await abortUpload(stale);
+    await reloadConfirmed(stale, baseline.confirmedRevision, baseline.expectedHash);
+    await exportSaved(confirmed);
+    evidence.confirmedSha256 = baseline.expectedHash;
+  } else if (phase === 'interrupt') {
+    const confirmedRevision = await revision(page);
+    const expectedHash = sha256(await snapshot(page));
+    await exportSaved(confirmed);
+    await edit(page, 'A1', 'interrupted');
     await save(page);
-    if (phase === 'interrupt') {
-      const error = page.getByRole('alert').filter({ hasText: 'Save could not be confirmed.' });
-      await error.waitFor();
-      assert.match(await error.innerText(), /Request ID [a-f\d-]{36}/);
-      await page.reload();
-      await assertCell(page, 'A1', '3');
-      await exportSaved(confirmed);
-    } else {
-      await status(page).waitFor();
-      await page.reload();
-      await assertCell(page, 'C1', '14');
-      await exportSaved(confirmed.replace('3,5,8,', '9,5,14,'));
+    const error = page.getByRole('alert').filter({ hasText: 'Save could not be confirmed.' });
+    await error.waitFor();
+    assert.match(await error.innerText(), /Request ID [a-f\d-]{36}/);
+    assert.equal(await status(page).isVisible(), false, 'Interrupted save was shown as saved');
+    await assertCell(page, 'A1', 'interrupted');
+    await reloadConfirmed(page, confirmedRevision, expectedHash);
+    await exportSaved(confirmed);
+    evidence.confirmedSha256 = expectedHash;
+  } else if (phase === 'recover') {
+    await edit(page, 'A1', '9');
+    const recovered = await saveConfirmed(page);
+    await assertCell(page, 'C1', '14');
+    await exportSaved(confirmed.replace('3,5,8,', '9,5,14,'));
+    evidence.confirmedSha256 = recovered.expectedHash;
+  } else {
+    const durations = [];
+    for (let sample = 1; sample <= 20; sample++) {
+      await edit(page, 'A1', String(100 + sample));
+      durations.push((await saveConfirmed(page)).durationMs);
     }
+    durations.sort((left, right) => left - right);
+    evidence.samples = durations.length;
+    evidence.p95Ms = Number(durations[Math.ceil(durations.length * .95) - 1].toFixed(1));
   }
-  console.log(JSON.stringify({ origin, sha, phase, result: 'pass' }));
+  console.log(JSON.stringify(evidence));
 } finally {
   await browser.close();
 }
