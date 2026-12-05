@@ -16,4 +16,4 @@ For durability acceptance, start with an empty synthetic account. The save phase
 
 CSV import replaces the editable grid and requires a save to publish it. CSV export downloads the last confirmed revision as calculated values. The saved sheet retains formula text. CSV exports prefix formula-like literal text with an apostrophe to keep it inert in other spreadsheet apps. Importing that CSV preserves the added apostrophe as text.
 
-CI uses `CORE_READ_TOKEN` with contents-read access scoped to the private core repository. Refresh short-lived installation tokens before reuse.
+CI mints a short-lived GitHub App token scoped to contents read on the shared core repository for each Rust and web job. Configure `CORE_APP_CLIENT_ID` and `CORE_APP_PRIVATE_KEY` in both the Actions and Dependabot secret stores.
