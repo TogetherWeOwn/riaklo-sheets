@@ -41,6 +41,16 @@ async function checkSignInEdge(mf, origin, issuer) {
     const allowed = await auth(step, method);
     assert.equal(allowed.status, 303);
     checkAuthCookie(allowed, cookie, step === 'callback');
+    if (step === 'callback') {
+      assert.equal(allowed.headers.get('location'), '/?signin=failed');
+      const retry = await mf.dispatchFetch(origin + '/?signin=failed');
+      assert.equal(retry.status, 400);
+      const html = await retry.text();
+      assert.match(html, /Sign-in could not be completed/);
+      assert.match(html, /Retry sign-in/);
+      const requestId = retry.headers.get('x-request-id');
+      assert.ok(requestId && html.includes(requestId));
+    }
     if (step === 'start') {
       const authorization = new URL(allowed.headers.get('location'));
       assert.equal(authorization.origin, issuer);
@@ -303,6 +313,28 @@ if (remote) {
       snapshots.set(`/fixture/lanes/${lane}/sheets/${ownerKey}/${legacyId}`, grid('Legacy fixture'));
       await migrate('0002_sheet_ids.sql');
       await migrate('0003_data_lifecycle.sql');
+      await migrate('0004_admissions.sql');
+      const apiWorker = await mf.getWorker('api');
+      const admission = async (subject, method = 'GET') => {
+        const response = await apiWorker.fetch('https://sheets.internal/admission', {
+          method, headers: { 'x-sheet-subject': subject, 'x-request-id': randomUUID() }
+        });
+        await response.body?.cancel();
+        return response.status;
+      };
+      const recordedAdmission = () =>
+        db.prepare('SELECT owner FROM admissions WHERE owner = ?').bind(ownerKey).first('owner');
+      assert.equal(await recordedAdmission(), ownerKey, 'Migration admits saved owners');
+      await db.prepare('DELETE FROM admissions WHERE owner = ?').bind(ownerKey).run();
+      assert.equal(await admission('owner'), 204, 'Pause admits saved owners from older sessions');
+      assert.equal(await admission('other'), 403);
+      assert.equal(await admission('owner', 'POST'), 204);
+      assert.equal(await admission('owner', 'POST'), 204, 'Enrollment can be retried');
+      assert.equal(await recordedAdmission(), ownerKey);
+      await db.prepare("INSERT INTO erasures (owner, token, ready_at, closing) VALUES (?, 'fixture', 0, 1)").bind(ownerKey).run();
+      assert.equal(await admission('owner', 'POST'), 409, 'Closure refuses enrollment');
+      await db.prepare('DELETE FROM erasures WHERE owner = ?').bind(ownerKey).run();
+
 
       const tokens = { owner: 'owner', other: 'other', unentitled: 'unentitled', revoked: 'revoked', mismatched: 'other' };
       await checkSignInEdge(mf, origin, issuer);
@@ -377,7 +409,6 @@ if (remote) {
           assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
         }
       };
-      const apiWorker = await mf.getWorker('api');
       const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
       const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
       assert.ok(tracked);
@@ -392,7 +423,9 @@ if (remote) {
 
       const beforeFailure = countObjects();
       await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON sheets BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
-      await call(edit, member, 503, save('Failed publish', currentRevision));
+      const failedSave = await call(edit, member, 503, save('Failed publish', currentRevision));
+      assert.match(failedSave.text, /Failed publish/);
+      assert.match(failedSave.text, /Retry save/);
       await db.prepare('DROP TRIGGER fixture_abort').run();
       assert.equal(countObjects(), beforeFailure + 1, 'The failed save left an object after PUT');
       const remove = `/?/delete&sheet=${target}`;
@@ -413,6 +446,7 @@ if (remote) {
       const recreated = await db.prepare('SELECT id, revision FROM sheets WHERE owner = ?').bind(ownerKey).first();
       const deleted = await call(`/?/delete&sheet=${recreated.id}`, member, 303, new URLSearchParams({ revision: recreated.revision, confirm: 'yes' }));
       assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+      assert.equal(await admission('owner'), 204, 'Item deletion keeps enrollment');
       await verifyEmpty();
 
       await call('/?/save', member, 303, save('Delete with in-flight save'));
@@ -449,6 +483,8 @@ if (remote) {
       failAck = true;
       await tick();
       await verifyEmpty();
+      assert.equal(await recordedAdmission(), null, 'Account closure erases enrollment');
+      assert.equal(await admission('owner'), 403);
       assert.equal(closures.length, 1, 'Failed ACK leaves the delivery available');
       failAck = false;
       await tick();

@@ -26,6 +26,8 @@ enabled = true
 APP_NAME = "Riaklo Sheets"
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+SHEETS_ENROLLMENT_PAUSED = "false"
+SHEETS_READ_ONLY = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 
 [env.production]
@@ -39,6 +41,8 @@ APP_NAME = "Riaklo Sheets"
 SHEETS_ORIGIN = "https://sheets.riaklo.com"
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+SHEETS_ENROLLMENT_PAUSED = "false"
+SHEETS_READ_ONLY = "false"
 
 [[env.production.services]]
 binding = "SHEETS"

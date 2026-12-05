@@ -4,6 +4,8 @@ export interface WorkerEnv {
   APP_NAME?: string;
   DATA_LIFECYCLE_ENABLED?: string;
   SHEETS_TEST_ENABLED?: string;
+  SHEETS_ENROLLMENT_PAUSED?: string;
+  SHEETS_READ_ONLY?: string;
   SHEETS_ORIGIN?: string;
   CORE_ISSUER?: string;
   CORE_CLIENT_ID?: string;
@@ -27,6 +29,6 @@ export function preview(event: RequestEvent) {
   return previewEnabled(event.locals.env, event.url);
 }
 
-export function failRequest(event: RequestEvent, status: number, message: string): never {
-  error(status, { message, requestId: event.locals.requestId });
+export function failRequest(event: RequestEvent, status: number, message: string, retry?: App.Error['retry']): never {
+  error(status, { message, requestId: event.locals.requestId, retry });
 }

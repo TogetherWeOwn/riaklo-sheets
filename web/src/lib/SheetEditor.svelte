@@ -9,7 +9,7 @@
 
   interface Props {
     saved: { id: string; sheet: Sheet; revision: string } | null;
-    form: { sheet: Sheet | null; revision: string; message: string; requestId: string } | null;
+    form: { sheet: Sheet | null; revision: string; message: string; requestId: string; retrySave?: boolean } | null;
     requestId: string;
     signedIn: boolean;
     canEdit: boolean;
@@ -224,7 +224,7 @@
   <div class="toolbar">
     {#if canEdit}
       <button type="submit" disabled={!ready || oversized} aria-disabled={readonly || oversized}>
-        {saved ? 'Save changes' : 'Create sheet'}
+        {form?.retrySave ? (form.revision ? 'Retry save' : 'Retry creating sheet') : saved ? 'Save changes' : 'Create sheet'}
       </button>
     {:else if saved}
       <p>Read-only</p>
@@ -236,7 +236,7 @@
     {/if}
   </div>
   <p class="feedback" role="status">{saveStatus}</p>
-  <p class="feedback" role="alert">{#if form?.message}{form.message} Request ID <code>{form.requestId}</code>{/if}</p>
+  <p class="feedback" role="alert">{#if form?.message}{form.revision ? 'Save failed.' : 'Create sheet failed.'} {form.message} Request ID <code>{form.requestId}</code>{/if}</p>
   {#if form?.message}
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}

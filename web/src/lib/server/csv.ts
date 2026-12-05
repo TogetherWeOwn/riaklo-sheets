@@ -2,6 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { sheetMember } from './account';
 import { sheetHeaders, unavailableSheet } from './sheet';
 import { failRequest, preview } from './platform';
+import { readOnly, readOnlyMessage } from './release-controls';
 
 export async function csvSubject(event: RequestEvent, permission: 'import' | 'draft' | 'saved') {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
@@ -11,6 +12,7 @@ export async function csvSubject(event: RequestEvent, permission: 'import' | 'dr
     ? member.canEdit
     : member.canExport && (permission === 'saved' || member.canRead);
   if (!allowed) failRequest(event, 403, unavailableSheet);
+  if (permission === 'import' && readOnly(event)) failRequest(event, 423, readOnlyMessage);
   return member.subject;
 }
 

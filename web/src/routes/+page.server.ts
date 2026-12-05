@@ -4,13 +4,19 @@ import { readEditorForm } from '#lib/server/form.ts';
 import { sheetMember } from '#lib/server/account.ts';
 import { readSheet, sheetHeaders, sheetRequest, sheetUuid, unavailableSheet } from '#lib/server/sheet.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
+import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async (event) => {
   const requestId = event.locals.requestId;
   if (!preview(event)) return { enabled: false, requestId };
-  if (event.url.searchParams.get('signin') === 'failed') {
-    failRequest(event, 400, 'Sign-in could not be completed. Return to the editor and try again.');
+  switch (event.url.searchParams.get('signin')) {
+    case 'paused':
+      failRequest(event, 403, 'Sign-in stopped because new sign-ups are paused. Returning members can try again with their existing account.', 'signin');
+    case 'start':
+      failRequest(event, 503, 'Sign-in is temporarily unavailable. Try signing in again.', 'signin');
+    case 'failed':
+      failRequest(event, 400, 'Sign-in could not be completed. Try signing in again.', 'signin');
   }
   if (event.locals.deniedSave) {
     return { enabled: true, requestId, ...event.locals.deniedSave, canEdit: false, canExport: false, saved: null };
@@ -26,13 +32,16 @@ export const load: PageServerLoad = async (event) => {
       canExportSaved: member.canExport
     });
   }
+  const frozen = !!member && readOnly(event);
+  const canEdit = !!member?.canEdit && !frozen;
   return {
+    readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true, requestId, signedIn: !!member,
-    canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
+    canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
-    canEdit: member?.canEdit ?? false,
+    canEdit,
     canExport: member?.canExport ?? false,
-    saved: member ? await readSheet(event, member.subject) : null
+    saved: member && !event.locals.retrySave ? await readSheet(event, member.subject) : null
   };
 };
 
@@ -47,6 +56,7 @@ export const actions: Actions = {
     if (!member) failRequest(event, 401, 'Sign in before deleting.');
     if (event.locals.env.DATA_LIFECYCLE_ENABLED !== 'true') failRequest(event, 404, 'Deletion is unavailable.');
     if (!member.canEdit) failRequest(event, 403, 'You cannot delete this sheet.');
+    if (readOnly(event)) failRequest(event, 423, readOnlyMessage);
     const form = await readEditorForm(event);
     const revision = form.get('revision');
     if (!revision || !sheetUuid.test(revision) || form.get('confirm') !== 'yes') {
@@ -66,7 +76,10 @@ export const actions: Actions = {
     const form = await readEditorForm(event);
     const revision = form.get('revision') ?? '';
     const sheet = parseSheet(form.get('body') ?? '');
-    const draft = { sheet, revision, requestId: event.locals.requestId, deniedSave: undefined as typeof event.locals.deniedSave };
+    const draft = {
+      sheet, revision, requestId: event.locals.requestId, retrySave: false,
+      deniedSave: undefined as typeof event.locals.deniedSave
+    };
     if (!member?.canEdit) {
       // SvelteKit reloads the page after a failed action. Preserve the submitted
       // draft without loading a sheet the member may no longer be able to read.
@@ -75,6 +88,7 @@ export const actions: Actions = {
       if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Keep this tab open to retain your draft.' });
       return fail(403, { ...denied, message: 'You cannot save this sheet. Copy your draft to keep your changes.' });
     }
+    if (readOnly(event)) return fail(423, { ...draft, message: readOnlyMessage });
     const headers = sheetHeaders(event, member.subject);
     if (!sheet) return fail(400, { ...draft, message: 'A sheet can contain up to 10,000 rows, 26 columns, 4,096 characters per cell, and 128 KiB in total.' });
     if (revision && !sheetUuid.test(revision)) {
@@ -84,13 +98,17 @@ export const actions: Actions = {
     try {
       response = await sheetRequest(event, headers, { body: JSON.stringify(sheet), revision, checkedAt });
     } catch {
-      return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
+      event.locals.retrySave = true;
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
     }
     if (response.status === 403) failRequest(event, 403, unavailableSheet);
     if (response.status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft before reopening the saved sheet.' });
     }
-    if (!response.ok) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again.' });
+    if (!response.ok) {
+      event.locals.retrySave = true;
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again.' });
+    }
     if (form.get('confirmation') === 'inline') {
       const saved = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
       if (typeof saved?.id === 'string' && sheetUuid.test(saved.id)

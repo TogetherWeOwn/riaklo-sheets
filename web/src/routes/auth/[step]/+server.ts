@@ -1,5 +1,5 @@
 import { withinRateLimit } from 'suite-web-shell/edge-security';
-import { redirect, type RequestEvent } from '@sveltejs/kit';
+import { isHttpError, redirect, type RequestEvent } from '@sveltejs/kit';
 import { beginSignIn, finishSignIn, signOut } from '#lib/server/account.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
 import type { RequestHandler } from './$types';
@@ -18,7 +18,7 @@ export const POST: RequestHandler = async (event) => {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
   if (event.params.step === 'start') {
     await checkSignInRate(event, 'start');
-    const url = await beginSignIn(event);
+    const url = await beginSignIn(event).catch(() => redirect(303, '/?signin=start'));
     redirect(303, url, { external: [event.locals.env.CORE_ISSUER ?? ''] });
   }
   if (event.params.step !== 'signout') failRequest(event, 404, 'Page unavailable.');
@@ -29,11 +29,9 @@ export const POST: RequestHandler = async (event) => {
 export const GET: RequestHandler = async (event) => {
   if (!preview(event) || event.params.step !== 'callback') failRequest(event, 404, 'Page unavailable.');
   await checkSignInRate(event, 'callback');
-  let destination = '/';
-  try {
-    await finishSignIn(event);
-  } catch {
-    destination = '/?signin=failed';
-  }
-  redirect(303, destination);
+  const admitted = await finishSignIn(event).catch(problem => {
+    redirect(303, isHttpError(problem) && problem.status >= 500 ? '/?signin=start' : '/?signin=failed');
+  });
+  // Keep the authorization response out of rendered HTML and analytics.
+  redirect(303, admitted ? '/' : '/?signin=paused');
 };

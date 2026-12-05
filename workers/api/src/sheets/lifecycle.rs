@@ -173,13 +173,14 @@ impl Workspace {
         let statements = [
             "DELETE FROM sheets WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",
             "DELETE FROM retained_versions WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",
+            "DELETE FROM admissions WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2 AND closing = 1)",
             "DELETE FROM erasures WHERE owner = ?1 AND token = ?2",
         ]
         .into_iter()
         .map(|sql| self.db.prepare(sql).bind(&[self.owner.clone().into(), job.token.clone().into()]))
         .collect::<Result<Vec<_>>>()?;
         let results = self.db.batch(statements).await?;
-        Ok(results[2].meta()?.and_then(|meta| meta.changes) == Some(1))
+        Ok(results[3].meta()?.and_then(|meta| meta.changes) == Some(1))
     }
 }
 

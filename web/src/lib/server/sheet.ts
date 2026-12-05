@@ -32,12 +32,17 @@ export async function sheetRequest(event: RequestEvent, headers: Headers, write?
 }
 
 export async function readSheet(event: RequestEvent, subject: string) {
-  const response = await sheetRequest(event, sheetHeaders(event, subject));
+  const headers = sheetHeaders(event, subject);
+  const response = await sheetRequest(event, headers).catch(() => {
+    failRequest(event, 503, 'Could not open the saved sheet. Try again.', 'open');
+  });
   if (response.status === 403) failRequest(event, 403, unavailableSheet);
-  if (!response.ok) failRequest(event, 503, 'Could not open the saved sheet. Try again.');
-  const stored = await response.json() as { id: string; body: string; revision: string } | null;
+  if (!response.ok) failRequest(event, 503, 'Could not open the saved sheet. Try again.', 'open');
+  const stored = await response.json().catch(() => {
+    failRequest(event, 503, 'Could not read the saved sheet.', 'open');
+  }) as { id: string; body: string; revision: string } | null;
   if (!stored) return null;
   const sheet = parseSheet(stored.body);
-  if (!sheet || !sheetUuid.test(stored.id)) failRequest(event, 503, 'Could not read the saved sheet.');
+  if (!sheet || !sheetUuid.test(stored.id)) failRequest(event, 503, 'Could not read the saved sheet.', 'open');
   return { sheet, id: stored.id, revision: stored.revision };
 }
