@@ -40,6 +40,8 @@ def release_config(path, entry):
         raise RuntimeError("The checked-in release profiles must have public ingress off")
     if any(config["vars"][flag] != "false" for flag in ("SHEETS_TEST_ENABLED", "DATA_LIFECYCLE_ENABLED")):
         raise RuntimeError("This pipeline requires the editor and lifecycle to remain dormant")
+    if config["vars"]["REVISION_COMPACTION_ENABLED"] != "false":
+        raise RuntimeError("Revision compaction must remain dormant in the release profile.")
     if not entry.is_file():
         raise RuntimeError(f"Missing Worker bundle entry {entry.name}")
     config["main"] = str(entry)

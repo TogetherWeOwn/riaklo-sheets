@@ -37,6 +37,7 @@ export const load: PageServerLoad = async (event) => {
   return {
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true, requestId, signedIn: !!member,
+    canViewVersions: !!member?.canRead && event.locals.env.REVISION_COMPACTION_ENABLED === 'true',
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,

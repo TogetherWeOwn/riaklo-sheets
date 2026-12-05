@@ -3,6 +3,7 @@ import { error, type RequestEvent } from '@sveltejs/kit';
 export interface WorkerEnv {
   APP_NAME?: string;
   DATA_LIFECYCLE_ENABLED?: string;
+  REVISION_COMPACTION_ENABLED?: string;
   SHEETS_TEST_ENABLED?: string;
   SHEETS_ENROLLMENT_PAUSED?: string;
   SHEETS_READ_ONLY?: string;

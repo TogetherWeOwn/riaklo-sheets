@@ -28,6 +28,7 @@
     {#key data.saved?.revision}
       <SheetEditor saved={saved ?? null} form={form?.message ? form : null} requestId={data.requestId}
         {onConfirmed} signedIn={signedIn ?? false}
+        canViewVersions={!deniedSave && !!data.canViewVersions}
         canEdit={!deniedSave && !!data.canEdit} canExport={!deniedSave && !!data.canExport} />
     {/key}
   {/if}

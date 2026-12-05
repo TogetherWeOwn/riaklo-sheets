@@ -18,16 +18,20 @@ export function sheetHeaders(event: RequestEvent, subject: string) {
   return headers;
 }
 
-export async function sheetRequest(event: RequestEvent, headers: Headers, write?: { body: string; revision: string; checkedAt: number } | { remove: string; checkedAt: number }) {
+export async function sheetRequest(event: RequestEvent, headers: Headers, write?: { body: string; revision: string; checkedAt: number } | { remove: string; checkedAt: number }
+  | { versions: true } | { versions: true; restore: string; revision: string; checkedAt: number }) {
   const binding = event.locals.env.SHEETS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const save = write && 'body' in write ? write : undefined;
   const remove = write && 'remove' in write ? write.remove : undefined;
-  if (write) headers.set('x-write-checked-at', String(write.checkedAt));
-  const revision = remove ?? save?.revision;
+  const versions = write && 'versions' in write;
+  const restore = write && 'restore' in write ? write : undefined;
+  if (write && 'checkedAt' in write) headers.set('x-write-checked-at', String(write.checkedAt));
+  const revision = remove ?? save?.revision ?? restore?.revision;
+  if (restore) headers.set('x-restore-revision', restore.restore);
   if (revision) headers.set('if-match', revision);
-  return binding.fetch('https://sheets.internal/sheet', {
-    headers, method: remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
+  return binding.fetch(versions ? 'https://sheets.internal/versions' : 'https://sheets.internal/sheet', {
+    headers, method: restore ? 'POST' : remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
 }
 

@@ -1,4 +1,5 @@
 mod lifecycle;
+mod versions;
 
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
@@ -194,7 +195,9 @@ fn enabled(env: &Env) -> bool {
 
 async fn route(mut req: Request, env: &Env) -> Result<Response> {
     let csv = matches!(req.path().as_str(), "/csv/import" | "/csv/export");
-    if (!matches!(req.path().as_str(), "/sheet" | "/admission") && !csv) || !enabled(env) {
+    if (!matches!(req.path().as_str(), "/sheet" | "/admission" | "/versions") && !csv)
+        || !enabled(env)
+    {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
@@ -214,7 +217,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
     if req.path() == "/admission" {
         return workspace.admission(req.method()).await;
     }
-    if req.method() == Method::Delete {
+    if req.path() == "/sheet" && req.method() == Method::Delete {
         if !lifecycle::enabled(env) {
             return Response::error("Deletion is unavailable.", 404);
         }
@@ -248,6 +251,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
     }
     if csv {
         return crate::csv::convert(req).await;
+    }
+    if req.path() == "/versions" {
+        return versions::route(&workspace, &req, env, head).await;
     }
     match req.method() {
         Method::Get => match head {

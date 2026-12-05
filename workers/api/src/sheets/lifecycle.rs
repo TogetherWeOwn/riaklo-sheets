@@ -343,31 +343,60 @@ async fn purge_closure(
     Ok(())
 }
 
-async fn retention(env: &Env, store: &ObjectStore) -> Result<()> {
+async fn expire_versions(env: &Env, store: &ObjectStore, compaction_enabled: bool) -> Result<()> {
     let db = env.d1("SHEETS_DB")?;
     let prefix = Workspace::lane_prefix(env)?;
     let versions = db
         .prepare(
-            "SELECT owner, revision FROM retained_versions v WHERE expires <= unixepoch()
-         AND NOT EXISTS (SELECT 1 FROM sheets WHERE owner = v.owner AND revision = v.revision)
-         ORDER BY expires LIMIT 40",
+            "WITH due AS (
+                SELECT owner, revision, compact_after AS due_at FROM retained_versions
+                WHERE compact_after <= unixepoch()
+                UNION ALL
+                SELECT owner, revision, expires AS due_at FROM retained_versions
+                WHERE expires <= unixepoch() AND compact_after IS NULL
+                  AND (NOT ?1 OR saved_at IS NULL)
+            )
+            SELECT owner, revision FROM due v
+            WHERE NOT EXISTS (SELECT 1 FROM sheets WHERE owner = v.owner AND revision = v.revision)
+            ORDER BY due_at LIMIT 40",
         )
+        .bind(&[compaction_enabled.into()])?
         .all()
         .await?
         .results::<Version>()?;
     let mut failed = false;
     for version in versions {
-        let key = format!("{}{}/{}", prefix, version.owner, version.revision);
-        if store.remove(&prefix, &key).await.is_err() {
+        let workspace = Workspace::for_owner(env, version.owner)?;
+        let revision = Uuid::parse_str(&version.revision)
+            .map_err(|_| Error::from("Invalid retained revision"))?;
+        if revision.to_string() != version.revision {
+            return Err("Invalid retained revision".into());
+        }
+        // Acquiring the reservation first and committing fresh UUIDs ensures
+        // a due key cannot become the head after this query.
+        if store
+            .remove(&prefix, &workspace.key(revision))
+            .await
+            .is_err()
+        {
             failed = true;
             continue;
         }
         db.prepare("DELETE FROM retained_versions WHERE owner = ? AND revision = ?")
-            .bind(&[version.owner.into(), version.revision.into()])?
+            .bind(&[workspace.owner.into(), version.revision.into()])?
             .run()
             .await?;
     }
+    if failed {
+        return Err("Version expiry needs retry".into());
+    }
+    Ok(())
+}
 
+async fn sweep_orphans(env: &Env, store: &ObjectStore) -> Result<()> {
+    let db = env.d1("SHEETS_DB")?;
+    let prefix = Workspace::lane_prefix(env)?;
+    let mut failed = false;
     // Scan one page per tick for objects from before the migration and for
     // saves whose Kofra write completed after the reservation was abandoned.
     let cursor = db
@@ -433,23 +462,29 @@ pub(super) fn enabled(env: &Env) -> bool {
 
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    if !enabled(&env) {
+    let lifecycle = enabled(&env);
+    let compact = super::versions::enabled(&env);
+    if !lifecycle && !compact {
         return;
     }
     let request_id = Uuid::new_v4();
     if let Ok(store) = ObjectStore::new(&env) {
-        let closures = closure_jobs(&env, &store, request_id).await.is_ok();
-        let members = member_jobs(&env, &store).await.is_ok();
-        let retained = retention(&env, &store).await.is_ok();
-        if closures && members && retained {
+        let closures = !lifecycle || closure_jobs(&env, &store, request_id).await.is_ok();
+        let members = !lifecycle || member_jobs(&env, &store).await.is_ok();
+        let marking = !compact || super::versions::mark(&env).await.is_ok();
+        let expiry = expire_versions(&env, &store, compact).await.is_ok();
+        let orphans = !lifecycle || sweep_orphans(&env, &store).await.is_ok();
+        if closures && members && marking && expiry && orphans {
             return;
         }
         console_error!(
-            "cleanup_failed request_id={} closures={} member_deletes={} retention={}",
+            "cleanup_failed request_id={} closures={} member_deletes={} marking={} expiry={} orphans={}",
             request_id,
             closures,
             members,
-            retained
+            marking,
+            expiry,
+            orphans
         );
     } else {
         console_error!("cleanup_configuration_failed request_id={}", request_id);
