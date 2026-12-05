@@ -49,6 +49,8 @@ def release_config(path, entry):
 def configs(bundle, sha):
     web = release_config(ROOT / "web/wrangler.toml", bundle / "web/worker.js")
     api = release_config(ROOT / "workers/api/wrangler.toml", bundle / "api/index.js")
+    if api["vars"]["REVISION_COMPACTION_ENABLED"] != "false":
+        raise RuntimeError("Revision compaction must remain dormant in the release profile.")
     if web["services"] != [{"binding": "SHEETS", "service": api["name"]}]:
         raise RuntimeError("The web Worker must bind the release API Worker")
     if not list((bundle / "migrations").glob("*.sql")):

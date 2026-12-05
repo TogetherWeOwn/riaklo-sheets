@@ -14,10 +14,11 @@
     signedIn: boolean;
     canEdit: boolean;
     canExport: boolean;
+    canViewVersions: boolean;
     onConfirmed: (saved: NonNullable<Props['saved']>) => void;
   }
 
-  let { saved, form, requestId, signedIn, canEdit, canExport, onConfirmed }: Props = $props();
+  let { saved, form, requestId, signedIn, canEdit, canExport, canViewVersions, onConfirmed }: Props = $props();
   let sheet = $state(untrack(() => form?.sheet ?? saved?.sheet ?? emptySheet()));
   const revision = $derived(form?.revision ?? saved?.revision ?? '');
   let grid: HTMLTableElement;
@@ -230,6 +231,9 @@
       <p>Read-only</p>
     {/if}
     {#if canExport}<button type="button" disabled={!ready} aria-disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
+    {#if saved && canViewVersions && !dirty && !saving && !form?.message}
+      <a href={`/versions?sheet=${saved.id}`}>Version history</a>
+    {/if}
     {#if saved && canExport}
       <a href={'/export' + sheetQuery} download="sheet.csv">Export saved CSV</a>
       <a href={`/export?format=json&sheet=${saved.id}`} download="sheet.json">Export saved JSON with formulas</a>
