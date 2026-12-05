@@ -20,13 +20,23 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - name: Mint shared core read token
+        id: core-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
+          owner: TogetherWeOwn
+          repositories: riaklo
+          permission-contents: read
       - name: Fetch locked dependencies
         env:
-          CORE_READ_TOKEN: ${{ secrets.CORE_READ_TOKEN }}
+          CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
         run: |
-          test -n "$CORE_READ_TOKEN"
-          authorization="$(printf 'x-access-token:%s' "$CORE_READ_TOKEN" | base64 -w0)"
+          test -n "$CORE_FETCH_TOKEN"
+          authorization="$(printf 'x-access-token:%s' "$CORE_FETCH_TOKEN" | base64 -w0)"
           printf '::add-mask::%s\n' "$authorization"
+          unset CORE_FETCH_TOKEN
           GIT_CONFIG_COUNT=1 \
             GIT_CONFIG_KEY_0=http.https://github.com/TogetherWeOwn/riaklo.git.extraHeader \
             GIT_CONFIG_VALUE_0="Authorization: Basic $authorization" \
@@ -52,19 +62,40 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Mint shared core read token
+        id: core-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
+          owner: TogetherWeOwn
+          repositories: riaklo
+          permission-contents: read
       - name: Install locked dependencies
         env:
-          CORE_READ_TOKEN: ${{ secrets.CORE_READ_TOKEN }}
+          CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
         run: |
-          test -n "$CORE_READ_TOKEN"
-          authorization="$(printf 'x-access-token:%s' "$CORE_READ_TOKEN" | base64 -w0)"
+          test -n "$CORE_FETCH_TOKEN"
+          core_shell_sha="$(node -p "require('./package.json').dependencies['suite-web-shell'].split('#')[1]")"
+          [[ "$core_shell_sha" =~ ^[0-9a-f]{40}$ ]]
+          core_shell_git="$(mktemp -d)"
+          trap 'rm -rf -- "$core_shell_git"' EXIT
+          git init --quiet --bare --initial-branch=main "$core_shell_git"
+          authorization="$(printf 'x-access-token:%s' "$CORE_FETCH_TOKEN" | base64 -w0)"
           printf '::add-mask::%s\n' "$authorization"
-          GIT_CONFIG_COUNT=2 \
+          unset CORE_FETCH_TOKEN
+          GIT_CONFIG_COUNT=1 \
             GIT_CONFIG_KEY_0=http.https://github.com/TogetherWeOwn/riaklo.git.extraHeader \
             GIT_CONFIG_VALUE_0="Authorization: Basic $authorization" \
-            GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf \
-            GIT_CONFIG_VALUE_1=ssh://git@github.com/ \
-            GIT_TERMINAL_PROMPT=0 npm ci --no-audit --no-fund
+            GIT_TERMINAL_PROMPT=0 \
+            git --git-dir="$core_shell_git" fetch --quiet --depth=1 https://github.com/TogetherWeOwn/riaklo.git "$core_shell_sha:refs/heads/main"
+          unset authorization
+          GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0="url.file://$core_shell_git.insteadOf" \
+            GIT_CONFIG_VALUE_0=ssh://git@github.com/TogetherWeOwn/riaklo.git \
+            GIT_CONFIG_KEY_1="url.file://$core_shell_git.insteadOf" \
+            GIT_CONFIG_VALUE_1=https://github.com/TogetherWeOwn/riaklo.git \
+            npm ci --no-audit --no-fund
       - run: node --test tests/sheet.test.ts
       - run: npm run check
       - run: npm run build
