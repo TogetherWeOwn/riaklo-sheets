@@ -41,7 +41,7 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     canExport: member?.canExport ?? false,
-    saved: member ? await readSheet(event, member.subject) : null
+    saved: member && !event.locals.retrySave ? await readSheet(event, member.subject) : null
   };
 };
 
@@ -98,13 +98,17 @@ export const actions: Actions = {
     try {
       response = await sheetRequest(event, headers, { body: JSON.stringify(sheet), revision, checkedAt });
     } catch {
+      event.locals.retrySave = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
     }
     if (response.status === 403) failRequest(event, 403, unavailableSheet);
     if (response.status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft before reopening the saved sheet.' });
     }
-    if (!response.ok) return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again.' });
+    if (!response.ok) {
+      event.locals.retrySave = true;
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again.' });
+    }
     if (form.get('confirmation') === 'inline') {
       const saved = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
       if (typeof saved?.id === 'string' && sheetUuid.test(saved.id)

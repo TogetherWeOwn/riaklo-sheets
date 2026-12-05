@@ -16,5 +16,6 @@ export async function admitMember(event: RequestEvent, subject: string, canEnrol
   }).catch(() => undefined);
   if (response?.status === 204) return true;
   if (paused && response?.status === 403) return false;
+  if (response?.status === 409) failRequest(event, 409, 'Account is closing.');
   failRequest(event, 503, 'Could not check admission to the editor.');
 }

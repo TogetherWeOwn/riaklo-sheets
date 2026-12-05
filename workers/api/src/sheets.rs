@@ -68,27 +68,28 @@ impl Workspace {
 
     async fn admission(&self, method: Method) -> Result<Response> {
         let owner = self.owner.clone();
-        let admitted = match method {
+        let lookup = match method {
             Method::Post => {
                 self.db
                     .prepare("INSERT INTO admissions (owner) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1) ON CONFLICT DO NOTHING")
                     .bind(&[owner.clone().into()])?
                     .run()
                     .await?;
-                true
+                "SELECT owner FROM admissions WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1)"
             }
-            Method::Get => false,
+            // Saved work may predate admission, including writes during a rolling deploy.
+            Method::Get => "SELECT owner FROM admissions WHERE owner = ?1 UNION ALL SELECT owner FROM sheets WHERE owner = ?1 LIMIT 1",
             _ => return Response::error("Method not allowed.", 405),
         };
         let row = self
             .db
-            .prepare("SELECT owner FROM admissions WHERE owner = ?1")
+            .prepare(lookup)
             .bind(&[owner.into()])?
             .first::<String>(Some("owner"))
             .await?;
         if row.is_some() {
             Ok(Response::empty()?.with_status(204))
-        } else if admitted {
+        } else if method == Method::Post {
             Response::error("Account is closing.", 409)
         } else {
             Response::error("Sign-ups are paused.", 403)
