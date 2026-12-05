@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exportCsv, importCsv } from '../src/lib/csv.ts';
+import { exportRows, sheetFromRows } from '../src/lib/csv.ts';
 import { cellText, emptySheet, evaluate, parseSheet } from '../src/lib/sheet.ts';
 
 test('evaluates ranges, mixed arguments and references in dependency order', () => {
@@ -36,20 +36,24 @@ test('bounds stored dimensions and validates cell addresses and types', () => {
   for (const cells of [{ A0: '1' }, { I1: '1' }, { A13: '1' }, { A1: 1 }, { A1: 'x'.repeat(4097) }, ['1']]) {
     assert.equal(parseSheet(JSON.stringify({ ...emptySheet(), cells })), null);
   }
-  assert.equal(parseSheet(JSON.stringify({ ...emptySheet(), rows: 101 })), null);
+  assert.equal(parseSheet(JSON.stringify({ ...emptySheet(), rows: 10001 })), null);
 });
 
-test('imports quoted UTF-8 CSV and exports calculated values with safe literal text', () => {
-  const sheet = importCsv('\uFEFF2,4,=SUM(A1:B1),"Café, ""tea"""\r\n"two\nlines",+1,-2,@note\r\n');
-  assert.equal(sheet.cells.D1, 'Café, "tea"');
-  assert.equal(sheet.cells.A2, 'two\nlines');
-  assert.equal(exportCsv(sheet), '2,4,6,"Café, ""tea"""\r\n"two\nlines",+1,-2,\'@note\r\n');
+test('maps CSV records to editable addresses and exports the full draft grid', () => {
+    const rows = Array.from({ length: 10_000 }, () => ['']);
+    rows[0] = ['2', '4', '=SUM(A1:B1)', 'Café, "tea"'];
+    rows[9999] = ['last', '=A10000'];
+    const sheet = sheetFromRows(rows);
+    assert.equal(sheet.cells.A10000, 'last');
+    assert.equal(parseSheet(JSON.stringify(sheet))?.rows, 10_000);
+    const draft = exportRows(sheet);
+    assert.equal(draft.length, 10_000);
+    assert.deepEqual(draft[0], ['2', '4', '6', 'Café, "tea"', '', '', '', '']);
+    assert.deepEqual(draft[9999], ['last', 'last', '', '', '', '', '', '']);
 });
 
-test('rejects malformed or oversized CSV and handles final delimiters', () => {
-  for (const source of ['"unclosed', '"closed"tail', 'un"quoted', 'x,'.repeat(26), 'x\n'.repeat(101)]) {
-    assert.throws(() => importCsv(source), /CSV/);
-  }
-  assert.equal(importCsv('x,\r\n\r\ny').cells.A3, 'y');
-  assert.equal(importCsv('q,').cells.B1, undefined);
+test('export saves a compact rectangular copy of calculated values', () => {
+    const sheet = sheetFromRows([['2', '4', '=SUM(A1:B1)'], ['two\nlines']]);
+    assert.deepEqual(exportRows(sheet, true), [['2', '4', '6'], ['two\nlines', '', '']]);
+    assert.deepEqual(exportRows(emptySheet(), true), []);
 });

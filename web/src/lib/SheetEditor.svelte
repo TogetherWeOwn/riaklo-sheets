@@ -1,7 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { onMount, untrack } from 'svelte';
-  import { importCsv } from './csv';
+  import { exportRows, maxCsvBytes, sheetFromRows } from './csv';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
     maxSheetBytes, type Sheet
@@ -19,11 +19,16 @@
   const revision = untrack(() => form?.revision ?? saved?.revision ?? '');
   let active = $state('');
   let file = $state<File>();
-  let fileError = $state('');
+  let csvError = $state<{ message: string; requestId: string }>();
   let saving = $state(false);
-  let importing = $state(false);
+  let converting = $state<'import' | 'export'>();
   let ready = $state(false);
-  const locked = $derived(!ready || saving || importing || !signedIn);
+  const locked = $derived(!ready || saving || !!converting || !signedIn);
+  const rowsPerPage = 100;
+  let page = $state(0);
+  const pageCount = $derived(Math.ceil(sheet.rows / rowsPerPage));
+  const firstRow = $derived(page * rowsPerPage);
+  const visibleRows = $derived(Math.min(rowsPerPage, sheet.rows - firstRow));
   const body = $derived(JSON.stringify(sheet));
   const oversized = $derived(new TextEncoder().encode(body).length > maxSheetBytes);
   const values = $derived(evaluate(sheet));
@@ -37,19 +42,67 @@
     else delete sheet.cells[key];
   }
 
+  function addRow() {
+    sheet.rows++;
+    page = Math.floor((sheet.rows - 1) / rowsPerPage);
+  }
+
+  async function convert(operation: 'import' | 'export', input: BodyInit) {
+    const response = await fetch('/' + operation, {
+      method: 'POST', headers: { accept: 'application/json' }, body: input
+    });
+    if (response.ok) return response;
+    const problem = await response.json().catch(() => null);
+    const problemId = problem && typeof problem === 'object' && 'requestId' in problem
+      && typeof problem.requestId === 'string' ? problem.requestId : requestId;
+    csvError = {
+      message: problem && typeof problem === 'object' && 'message' in problem
+        && typeof problem.message === 'string' ? problem.message : 'CSV conversion failed. Try again.',
+      requestId: response.headers.get('x-request-id') ?? problemId
+    };
+  }
+
   async function replaceFromCsv() {
     if (!file || locked) return;
-    importing = true;
-    fileError = '';
+    if (file.size > maxCsvBytes) {
+      csvError = { message: 'Choose a CSV file up to 1 MiB.', requestId };
+      return;
+    }
+    converting = 'import';
+    csvError = undefined;
     try {
-      if (file.size > maxSheetBytes) throw new Error('Choose a CSV file up to 128 KiB.');
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-      sheet = importCsv(text);
-    } catch (problem) {
-      fileError = problem instanceof TypeError ? 'Choose a UTF-8 CSV file.'
-        : problem instanceof Error ? problem.message : 'The CSV file could not be opened.';
+      const response = await convert('import', file);
+      if (response) {
+        sheet = sheetFromRows(await response.json());
+        page = 0;
+      }
+    } catch {
+      csvError = { message: 'The CSV file could not be opened. Try again.', requestId };
     } finally {
-      importing = false;
+      converting = undefined;
+    }
+  }
+
+  async function exportGrid() {
+    if (locked) return;
+    converting = 'export';
+    csvError = undefined;
+    try {
+      const response = await convert('export', JSON.stringify(exportRows(sheet)));
+      if (response) {
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'sheet.csv';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
+    } catch {
+      csvError = { message: 'The CSV download could not be prepared. Try again.', requestId };
+    } finally {
+      converting = undefined;
     }
   }
 </script>
@@ -70,15 +123,16 @@
     <button type="submit" disabled={locked || oversized}>
       {saved ? 'Save changes' : 'Create sheet'}
     </button>
+    {#if signedIn}<button type="button" disabled={locked} onclick={exportGrid}>Export grid CSV</button>{/if}
     {#if saved && signedIn}<a href="/export" download>Export saved CSV</a>{/if}
-    <p role="status">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</p>
+    <p role="status">{saving ? 'Saving…' : converting === 'import' ? 'Importing CSV…' : converting === 'export' ? 'Preparing CSV…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</p>
   </div>
   {#if form?.message}
     <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}
   {#if oversized}
-    <p role="alert">This sheet exceeds 128 KiB. Remove some cell content before saving. Request ID <code>{requestId}</code></p>
+    <p role="alert">This sheet exceeds 128 KiB. Export the grid as CSV or remove some cell content before saving. Request ID <code>{requestId}</code></p>
   {/if}
 
   <p id="formula-help">
@@ -87,6 +141,17 @@
   </p>
   {#if hasFormulaErrors}
     <p role="status">Check cells showing formula errors. Request ID <code>{requestId}</code></p>
+  {/if}
+
+  {#if pageCount > 1}
+    <div class="toolbar">
+      <label for="sheet-row-page">Visible rows</label>
+      <select id="sheet-row-page" bind:value={page} disabled={locked}>
+        {#each Array(pageCount) as _, index (index)}
+          <option value={index}>{index * rowsPerPage + 1}–{Math.min((index + 1) * rowsPerPage, sheet.rows)}</option>
+        {/each}
+      </select>
+    </div>
   {/if}
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users can scroll the table region) -->
@@ -101,7 +166,8 @@
         </tr>
       </thead>
       <tbody>
-        {#each Array(sheet.rows) as _, row (row)}
+        {#each Array(visibleRows) as _, index (firstRow + index)}
+          {@const row = firstRow + index}
           <tr>
             <th scope="row">{row + 1}</th>
             {#each Array(sheet.columns) as _, column (column)}
@@ -122,16 +188,18 @@
   </div>
   {#if signedIn}
     <div class="toolbar">
-      <button type="button" disabled={locked || sheet.rows >= maxRows} onclick={() => sheet.rows++}>Add row</button>
+      <button type="button" disabled={locked || sheet.rows >= maxRows} onclick={addRow}>Add row</button>
       <button type="button" disabled={locked || sheet.columns >= maxColumns} onclick={() => sheet.columns++}>Add column</button>
     </div>
     <div class="toolbar import">
       <label for="csv-file">Import CSV</label>
       <input id="csv-file" type="file" accept=".csv,text/csv" disabled={locked}
-        onchange={(event) => { file = event.currentTarget.files?.[0]; fileError = ''; }} />
+        aria-describedby="csv-limits"
+        onchange={(event) => { file = event.currentTarget.files?.[0]; csvError = undefined; }} />
       <button type="button" disabled={locked || !file} onclick={replaceFromCsv}>Replace grid with CSV</button>
     </div>
-    {#if fileError}<p role="alert">{fileError} Request ID <code>{requestId}</code></p>{/if}
+    <p id="csv-limits">UTF-8 CSV, up to 1 MiB, 10,000 rows, and 26 columns.</p>
+    {#if csvError}<p role="alert">{csvError.message} Request ID <code>{csvError.requestId}</code></p>{/if}
   {/if}
 </form>
 

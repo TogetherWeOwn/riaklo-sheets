@@ -125,7 +125,8 @@ struct HeadResponse {
 }
 
 async fn route(mut req: Request, env: &Env) -> Result<Response> {
-    if req.path() != "/sheet"
+    let csv = matches!(req.path().as_str(), "/csv/import" | "/csv/export");
+    if (req.path() != "/sheet" && !csv)
         || !env
             .var("SHEETS_TEST_ENABLED")
             .is_ok_and(|value| value.to_string() == "true")
@@ -139,6 +140,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
     };
     if subject.is_empty() || subject.len() > 255 {
         return Response::error("Invalid session.", 401);
+    }
+    if csv {
+        return crate::csv::convert(req).await;
     }
     let workspace = Workspace::new(env, &subject)?;
     match req.method() {

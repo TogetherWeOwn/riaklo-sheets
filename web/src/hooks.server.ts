@@ -7,7 +7,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   return resolve(event);
 };
 
-export const handleError: HandleServerError = ({ event }) => ({
-  message: 'The request could not be completed.',
+export const handleError: HandleServerError = ({ kind, error, event }) => ({
+  message: kind === 'app' ? error.message : 'The request could not be completed.',
   requestId: event.locals.requestId
 });

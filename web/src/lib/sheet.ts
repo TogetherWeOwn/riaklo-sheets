@@ -1,9 +1,9 @@
-export const maxRows = 100;
+export const maxRows = 10_000;
 export const maxColumns = 26;
 export const maxCellLength = 4096;
 export const maxSheetBytes = 128 * 1024;
 const encoder = new TextEncoder();
-const addressPattern = /^([A-Z])([1-9]\d{0,2})$/i;
+const addressPattern = /^([A-Z])([1-9]\d{0,4})$/i;
 
 export interface Sheet {
   rows: number;
@@ -107,8 +107,8 @@ function compute(parsed: Formula, values: Map<string, Value>): Value {
   let result: number;
   switch (parsed.operation) {
     case 'COUNT': result = numbers.length; break;
-    case 'MIN': result = numbers.length ? Math.min(...numbers) : 0; break;
-    case 'MAX': result = numbers.length ? Math.max(...numbers) : 0; break;
+    case 'MIN': result = numbers.reduce((min, value) => Math.min(min, value), numbers[0] ?? 0); break;
+    case 'MAX': result = numbers.reduce((max, value) => Math.max(max, value), numbers[0] ?? 0); break;
     case 'SUM': result = sum(); break;
     case 'AVERAGE':
       if (!numbers.length) return { error: '#DIV/0!' };
