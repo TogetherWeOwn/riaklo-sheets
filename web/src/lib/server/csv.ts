@@ -12,7 +12,7 @@ export async function csvSubject(event: RequestEvent) {
 export async function convertCsv(
   event: RequestEvent, subject: string, operation: 'import' | 'export', body: BodyInit | null
 ) {
-  const binding = event.platform?.env.SHEETS;
+  const binding = event.locals.env.SHEETS;
   if (!binding) failRequest(event, 503, 'CSV tools are temporarily unavailable.');
   const response = await binding.fetch('https://sheets.internal/csv/' + operation, {
     method: 'POST', body,
@@ -22,7 +22,10 @@ export async function convertCsv(
     }
   });
   if (response.status === 400 || response.status === 413) {
-    failRequest(event, response.status, await response.text());
+    const detail = await response.text();
+    const requestIdSuffix = '\nRequest ID ' + event.locals.requestId;
+    failRequest(event, response.status,
+      detail.endsWith(requestIdSuffix) ? detail.slice(0, -requestIdSuffix.length) : detail);
   }
   if (!response.ok) failRequest(event, 503, 'CSV conversion is temporarily unavailable.');
   return response;
