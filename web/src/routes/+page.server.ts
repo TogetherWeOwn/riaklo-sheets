@@ -1,7 +1,7 @@
 import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
 import { parseSheet } from '#lib/sheet.ts';
 import { readEditorForm } from '#lib/server/form.ts';
-import { sheetMember } from '#lib/server/account.ts';
+import { draftScope, sheetMember } from '#lib/server/account.ts';
 import { readSheet, sheetHeaders, sheetRequest, sheetUuid, unavailableSheet } from '#lib/server/sheet.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
 import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
@@ -46,6 +46,7 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
+    draftScope: canEdit ? await draftScope(event) : undefined,
     canExport: member?.canExport ?? false,
     saved
   };
@@ -100,16 +101,25 @@ export const actions: Actions = {
     if (revision && !sheetUuid.test(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved sheet before editing.' });
     }
+    const body = JSON.stringify(sheet);
     let response: Response;
     try {
-      response = await sheetRequest(event, headers, { body: JSON.stringify(sheet), revision, checkedAt });
+      response = await sheetRequest(event, headers, { body, revision, checkedAt });
     } catch {
       event.locals.retrySave = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
     }
     if (response.status === 403) failRequest(event, 403, unavailableSheet);
     if (response.status === 409) {
-      return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft before reopening the saved sheet.' });
+      if (form.get('replay') === 'yes') {
+        // A dropped reply can leave the exact submitted grid at the head.
+        const current = await readSheet(event, member.subject).catch(() => null);
+        if (current && JSON.stringify(current.sheet) === body) {
+          if (form.get('confirmation') === 'inline') return { savedHead: { id: current.id, revision: current.revision } };
+          redirect(303, '/');
+        }
+      }
+      return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved sheet and retry.' });
     }
     if (!response.ok) {
       event.locals.retrySave = true;
@@ -121,7 +131,7 @@ export const actions: Actions = {
         && typeof saved.revision === 'string' && sheetUuid.test(saved.revision)) {
         return { savedHead: { id: saved.id, revision: saved.revision } };
       }
-      return fail(503, { ...draft, message: 'Save could not be confirmed. Reopen the saved sheet.' });
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
     }
     redirect(303, '/');
   }

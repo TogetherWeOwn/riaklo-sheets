@@ -137,6 +137,13 @@ function appList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(app => typeof app === 'string');
 }
 
+export async function draftScope(event: RequestEvent) {
+  const cookie = event.cookies.get(sessionCookie);
+  if (!cookie) return;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cookie));
+  return base64url.encode(new Uint8Array(digest));
+}
+
 export async function sheetMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
