@@ -304,18 +304,26 @@ if (remote) {
       const formula = '=SUM(1,2)';
       await call(edit, member, 303, save(formula, revision));
       const json = `/export?format=json&sheet=${target}`;
+      grants.owner.delete_after = Math.floor(Date.now() / 1000) + 60;
       const exported = await call(json, member, 200);
       assert.equal(exported.response.headers.get('content-disposition'), 'attachment; filename="sheet.json"');
       assert.equal(JSON.parse(exported.text).cells.A1, formula);
       assert.equal((await call(csv, member, 200)).text.trimEnd(), '3');
+      delete grants.owner.delete_after;
       await call(json, foreign, 403);
       await call(json, null, 401);
       const currentRevision = (await db.prepare('SELECT revision FROM sheets WHERE owner = ?').bind(ownerKey).first()).revision;
 
       const prefix = `/fixture/lanes/${lane}/sheets/${ownerKey}/`;
+      const controlOwner = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+      const controlRevision = await db.prepare('SELECT revision FROM sheets WHERE owner = ?').bind(controlOwner).first('revision');
+      const controlKey = `/fixture/lanes/${lane}/sheets/${controlOwner}/${controlRevision}`;
+      const controlBody = snapshots.get(controlKey);
+      assert.ok(controlBody, 'The control member has a saved object');
       const countObjects = () => [...snapshots.keys()].filter(key => key.startsWith(prefix)).length;
       const verifyEmpty = async () => {
         assert.equal(countObjects(), 0);
+        assert.equal(snapshots.get(controlKey), controlBody, 'Keep the control member’s saved object');
         for (const table of ['sheets', 'retained_versions', 'erasures']) {
           assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
         }
@@ -324,6 +332,7 @@ if (remote) {
       const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
       const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
       assert.ok(tracked);
+      snapshots.set(`/fixture/lanes/${lane}/sheets/!malformed`, 'Malformed fixture key');
       const orphan = prefix + randomUUID();
       snapshots.set(orphan, 'Legacy unpublished fixture');
       await db.prepare('UPDATE retained_versions SET expires = 1 WHERE owner = ? AND revision = ?').bind(ownerKey, tracked).run();
@@ -382,7 +391,12 @@ if (remote) {
       await call('/?/save', member, 303, save('New closure data'));
       snapshots.set(prefix + randomUUID(), 'Interrupted before the metadata update');
       delete grants.owner;
-      closures.push({ id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) - 300 });
+      const closure = { id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) };
+      closures.push(closure);
+      await tick();
+      assert.equal(closures.length, 1, 'Keep the delivery during the write grace period');
+      assert.ok(countObjects() > 0, 'Keep stored objects during the write grace period');
+      closure.closed_at -= 300;
       failAck = true;
       await tick();
       await verifyEmpty();

@@ -285,7 +285,7 @@ async fn core_request(
     env.service("CORE_CLOSURES")?.fetch_request(request).await
 }
 
-async fn closure_jobs(env: &Env, store: &ObjectStore) -> Result<()> {
+async fn closure_jobs(env: &Env, store: &ObjectStore, request_id: Uuid) -> Result<()> {
     let key = env.secret("ACCOUNT_CLOSURE_CONSUMER_KEY")?.to_string();
     let mut response = core_request(env, &key, "", None).await?;
     if response.status_code() != 200 {
@@ -294,7 +294,9 @@ async fn closure_jobs(env: &Env, store: &ObjectStore) -> Result<()> {
     let batch = response.json::<Closures>().await?.closures;
     let mut failed = false;
     for closure in batch {
-        failed |= purge_closure(env, store, &key, closure).await.is_err();
+        failed |= purge_closure(env, store, &key, closure, request_id)
+            .await
+            .is_err();
     }
     if failed {
         return Err("Account purge needs retry".into());
@@ -302,7 +304,13 @@ async fn closure_jobs(env: &Env, store: &ObjectStore) -> Result<()> {
     Ok(())
 }
 
-async fn purge_closure(env: &Env, store: &ObjectStore, key: &str, closure: Closure) -> Result<()> {
+async fn purge_closure(
+    env: &Env,
+    store: &ObjectStore,
+    key: &str,
+    closure: Closure,
+    request_id: Uuid,
+) -> Result<()> {
     if closure.id.len() != 43
         || !closure
             .id
@@ -329,6 +337,7 @@ async fn purge_closure(env: &Env, store: &ObjectStore, key: &str, closure: Closu
         if response.status_code() != 204 {
             return Err("Closure acknowledgement failed".into());
         }
+        console_log!("account_purge_acknowledged request_id={}", request_id);
     }
     Ok(())
 }
@@ -382,7 +391,7 @@ async fn retention(env: &Env, store: &ObjectStore) -> Result<()> {
             .strip_prefix(&prefix)
             .and_then(|key| key.split_once('/'))
         else {
-            return Err("Invalid key in retention listing".into());
+            continue;
         };
         if owner.len() != 64
             || !owner.bytes().all(|b| b.is_ascii_hexdigit())
@@ -428,7 +437,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
     let request_id = Uuid::new_v4();
     if let Ok(store) = ObjectStore::new(&env) {
-        let closures = closure_jobs(&env, &store).await.is_ok();
+        let closures = closure_jobs(&env, &store, request_id).await.is_ok();
         let members = member_jobs(&env, &store).await.is_ok();
         let retained = retention(&env, &store).await.is_ok();
         if closures && members && retained {
