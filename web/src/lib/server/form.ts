@@ -1,5 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { maxSheetBytes } from '$lib/sheet';
+import { maxSheetBytes } from '#lib/sheet.ts';
 import { failRequest } from './platform';
 
 // URL encoding can triple the number of submitted bytes.

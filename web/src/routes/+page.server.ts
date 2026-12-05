@@ -1,9 +1,9 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { parseSheet } from '$lib/sheet';
-import { readEditorForm } from '$lib/server/form';
-import { signedInSubject } from '$lib/server/account';
-import { sheetRequest, readSheet } from '$lib/server/sheet';
-import { failRequest, preview } from '$lib/server/platform';
+import { parseSheet } from '#lib/sheet.ts';
+import { readEditorForm } from '#lib/server/form.ts';
+import { signedInSubject } from '#lib/server/account.ts';
+import { sheetRequest, readSheet } from '#lib/server/sheet.ts';
+import { failRequest, preview } from '#lib/server/platform.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async (event) => {
