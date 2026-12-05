@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
 import type { WorkerEnv } from './src/lib/server/platform';
 // @ts-expect-error The adapter writes this module at build time.
-import app from './.svelte-kit/cloudflare-tmp/sveltekit.js';
+import app from './.svelte-kit/cloudflare/worker/index.js';
 
 export class RequestLog extends WorkerEntrypoint {
   write(requestId: string, status: number) {
@@ -26,7 +26,7 @@ export default {
       if (request.method === 'POST' && headers.get('origin') !== new URL(request.url).origin) {
         response = failure(403);
       } else {
-        const result = await app.fetch(new Request(request, { headers }), env, ctx) as Response;
+        const result = await app.fetch(new Request(request, { headers }), env) as Response;
         response = new Response(result.body, result);
       }
     } catch {

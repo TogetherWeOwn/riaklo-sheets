@@ -1,7 +1,7 @@
-import { exportCsv } from '$lib/csv';
-import { signedInSubject } from '$lib/server/account';
-import { readSheet } from '$lib/server/sheet';
-import { failRequest, preview } from '$lib/server/platform';
+import { exportCsv } from '#lib/csv.ts';
+import { signedInSubject } from '#lib/server/account.ts';
+import { readSheet } from '#lib/server/sheet.ts';
+import { failRequest, preview } from '#lib/server/platform.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async (event) => {

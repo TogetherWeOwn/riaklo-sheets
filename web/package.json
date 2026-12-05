@@ -8,19 +8,22 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261202.1",
-    "@sveltejs/adapter-cloudflare": "7.2.10",
-    "@sveltejs/kit": "2.70.4",
-    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "@sveltejs/adapter-cloudflare": "9.0.1",
+    "@sveltejs/kit": "3.5.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
     "playwright": "1.65.2",
     "svelte": "5.60.2",
     "svelte-check": "4.7.9",
-    "typescript": "5.9.3",
-    "vite": "7.3.8",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
     "wrangler": "4.171.0"
   },
   "dependencies": {
     "jose": "6.2.3",
     "openid-client": "6.9.1",
     "suite-web-shell": "github:TogetherWeOwn/riaklo#91d46a9ea5d9af613ac1b05c5f168a2b53fbba6a"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
   }
 }

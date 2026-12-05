@@ -14,7 +14,7 @@ export interface WorkerEnv {
 }
 
 export function preview(event: RequestEvent) {
-  const env = event.platform?.env;
+  const env = event.locals.env;
   return env?.SHEETS_TEST_ENABLED === 'true'
     && env.SHEETS_ORIGIN === event.url.origin
     && /^ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);

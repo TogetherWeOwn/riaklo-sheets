@@ -1,9 +1,9 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { parseSheet } from '$lib/sheet';
+import { parseSheet } from '#lib/sheet.ts';
 import { failRequest } from './platform';
 
 export async function sheetRequest(event: RequestEvent, subject: string, save?: { body: string; revision: string }) {
-  const binding = event.platform?.env.SHEETS;
+  const binding = event.locals.env.SHEETS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const headers = new Headers({
     'x-sheet-subject': subject,

@@ -7,7 +7,7 @@ routes = []
 compatibility_flags = ["enable_ctx_exports"]
 
 [assets]
-directory = ".svelte-kit/cloudflare"
+directory = ".svelte-kit/cloudflare/client"
 binding = "ASSETS"
 
 [observability]

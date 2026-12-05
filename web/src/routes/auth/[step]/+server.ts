@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
-import { beginSignIn, finishSignIn, signOut } from '$lib/server/account';
-import { failRequest, preview } from '$lib/server/platform';
+import { beginSignIn, finishSignIn, signOut } from '#lib/server/account.ts';
+import { failRequest, preview } from '#lib/server/platform.ts';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async (event) => {
