@@ -6,7 +6,8 @@ use worker::*;
 
 // The web Worker timestamps the start of its fresh core authorization check.
 // A closure fence outlives every admission that could precede the core revoke.
-const AUTH_SECONDS: i64 = 120;
+pub(super) const AUTH_SECONDS: i64 = 120;
+pub(super) const AUTH_CLOCK_SKEW: i64 = 5;
 const CLOSURE_GRACE: i64 = AUTH_SECONDS + 30;
 const WRITE_GRACE: i64 = 15 * 60;
 const RETENTION_MILLIS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -48,7 +49,7 @@ pub(super) fn write_deadline(req: &Request) -> Result<Option<i64>> {
         .headers()
         .get("x-write-checked-at")?
         .and_then(|value| value.parse::<i64>().ok())
-        .filter(|started| (now - AUTH_SECONDS..=now + 5).contains(started))
+        .filter(|started| (now - AUTH_SECONDS..=now + AUTH_CLOCK_SKEW).contains(started))
         .map(|started| started + AUTH_SECONDS))
 }
 

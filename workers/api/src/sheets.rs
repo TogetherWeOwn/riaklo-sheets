@@ -113,7 +113,11 @@ impl Workspace {
             .map_err(|_| Error::from("Sheet body unavailable"))?;
         let body =
             String::from_utf8(object.body).map_err(|_| Error::from("Invalid sheet encoding"))?;
-        Response::from_json(&Sheet { id, revision, body })
+        let mut response = Response::from_json(&Sheet { id, revision, body })?;
+        if versions::enabled(env) {
+            response.headers_mut().set("x-version-history", "true")?;
+        }
+        Ok(response)
     }
 
     async fn save(

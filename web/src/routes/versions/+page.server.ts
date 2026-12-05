@@ -1,4 +1,4 @@
-import { redirect } from '@sveltejs/kit';
+import { isHttpError, redirect } from '@sveltejs/kit';
 import { sheetMember } from '#lib/server/account.ts';
 import { sheetRequest, sheetHeaders, sheetUuid } from '#lib/server/sheet.ts';
 import { readEditorForm } from '#lib/server/form.ts';
@@ -9,7 +9,7 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 const uuid = sheetUuid;
 
 async function memberForHistory(event: RequestEvent) {
-  if (!preview(event) || event.locals.env.REVISION_COMPACTION_ENABLED !== 'true') {
+  if (!preview(event)) {
     failRequest(event, 404, 'Version history is unavailable.');
   }
   const member = await sheetMember(event);
@@ -20,13 +20,24 @@ async function memberForHistory(event: RequestEvent) {
 
 export const load: PageServerLoad = async (event) => {
   const member = await memberForHistory(event);
-  const response = await sheetRequest(event, sheetHeaders(event, member.subject), { versions: true });
-  if ([404, 403].includes(response.status)) failRequest(event, 403, 'Version history is unavailable.');
-  if (!response.ok) failRequest(event, 503, 'Could not open version history. Try again.');
-  const history = await response.json() as {
+  const unavailable = 'Could not open version history. Try again.';
+  const response = await sheetRequest(event, sheetHeaders(event, member.subject), { versions: true }).catch(problem => {
+    if (isHttpError(problem)) throw problem;
+    failRequest(event, 503, unavailable);
+  });
+  if (response.status === 404) failRequest(event, 404, 'Version history is unavailable.');
+  if (response.status === 403) failRequest(event, 403, 'You do not have access to this sheet.');
+  if (!response.ok) failRequest(event, 503, unavailable);
+  const history = await response.json().catch(() => null) as {
     head: { id: string; revision: string };
     versions: { revision: string; saved_at: number }[];
-  };
+  } | null;
+  if (!history?.head || !uuid.test(history.head.id) || !uuid.test(history.head.revision)
+    || !Array.isArray(history.versions)
+    || history.versions.some(version => !version || !uuid.test(version.revision)
+      || !Number.isSafeInteger(version.saved_at) || !Number.isFinite(new Date(version.saved_at * 1000).getTime()))) {
+    failRequest(event, 503, unavailable);
+  }
   return { ...history, canRestore: member.canEdit && !readOnly(event) };
 };
 
@@ -45,13 +56,17 @@ export const actions: Actions = {
     if (!revision || !restore || !uuid.test(revision) || !uuid.test(restore)) {
       failRequest(event, 400, 'Select a saved version.');
     }
-    const response = await sheetRequest(event, sheetHeaders(event, member.subject), { versions: true, restore, revision, checkedAt });
+    const unavailable = 'Could not confirm the restore. Reopen the editor before retrying.';
+    const response = await sheetRequest(event, sheetHeaders(event, member.subject), { versions: true, restore, revision, checkedAt }).catch(problem => {
+      if (isHttpError(problem)) throw problem;
+      failRequest(event, 503, unavailable);
+    });
     if (response.status === 404) failRequest(event, 404, 'That version is no longer available.');
     if (response.status === 403) failRequest(event, 403, 'You do not have access to this sheet.');
     if (response.status === 409) failRequest(event, 409, 'A newer revision exists. Reopen version history before restoring.');
-    if (!response.ok) failRequest(event, 503, 'Could not confirm the restore. Reopen the editor before retrying.');
-    const saved = await response.json() as { id: string };
-    if (!uuid.test(saved.id)) failRequest(event, 503, 'Could not confirm the restore. Reopen the editor.');
+    if (!response.ok) failRequest(event, 503, unavailable);
+    const saved = await response.json().catch(() => null) as { id: string } | null;
+    if (!saved || !uuid.test(saved.id)) failRequest(event, 503, unavailable);
     redirect(303, `/?sheet=${saved.id}`);
   }
 };

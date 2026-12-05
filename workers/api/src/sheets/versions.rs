@@ -1,3 +1,4 @@
+use super::lifecycle::{AUTH_CLOCK_SKEW, AUTH_SECONDS};
 use super::{storage, Head, Workspace};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,8 +13,10 @@ const OWNERS: &str = "SELECT owner FROM sheets
     WHERE owner > COALESCE((SELECT owner FROM revision_compaction_cursor WHERE id = 1), '')
     ORDER BY owner LIMIT ?1";
 
-// Mark in D1 before touching Kofra. The mark is irreversible and immediately
-// hides the version from history. The grace period lets in-flight reads finish.
+// Mark in D1 before touching Kofra. The mark immediately closes admission for
+// restores. A restore admitted before marking can reserve its new save only
+// until its write authorization expires, including allowed clock skew.
+const READ_GRACE: i64 = AUTH_SECONDS + AUTH_CLOCK_SKEW + 1;
 const MARK: &str = "WITH ranked AS (
         SELECT v.rowid AS version_row,
             ROW_NUMBER() OVER (PARTITION BY v.owner ORDER BY v.rowid DESC) AS recent,
@@ -31,7 +34,7 @@ const MARK: &str = "WITH ranked AS (
           AND v.saved_at IS NOT NULL AND v.writing = 0 AND v.compact_after IS NULL
           AND NOT EXISTS (SELECT 1 FROM erasures e WHERE e.owner = v.owner)
     )
-    UPDATE retained_versions SET compact_after = unixepoch() + 120
+    UPDATE retained_versions SET compact_after = unixepoch() + ?4
     WHERE rowid IN (
         SELECT version_row FROM ranked
         WHERE recent > ?2
@@ -63,6 +66,7 @@ pub(super) async fn mark(env: &Env) -> Result<()> {
         OWNER_PAGE.into(),
         RECENT_HISTORY.into(),
         REVISION_PAGE.into(),
+        (READ_GRACE as f64).into(),
     ])?;
     let advance = db
         .prepare(format!(

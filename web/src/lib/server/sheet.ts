@@ -48,5 +48,5 @@ export async function readSheet(event: RequestEvent, subject: string) {
   if (!stored) return null;
   const sheet = parseSheet(stored.body);
   if (!sheet || !sheetUuid.test(stored.id)) failRequest(event, 503, 'Could not read the saved sheet.', 'open');
-  return { sheet, id: stored.id, revision: stored.revision };
+  return { sheet, id: stored.id, revision: stored.revision, canViewVersions: response.headers.get('x-version-history') === 'true' };
 }

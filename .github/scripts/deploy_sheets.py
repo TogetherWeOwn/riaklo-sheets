@@ -40,8 +40,6 @@ def release_config(path, entry):
         raise RuntimeError("The checked-in release profiles must have public ingress off")
     if any(config["vars"][flag] != "false" for flag in ("SHEETS_TEST_ENABLED", "DATA_LIFECYCLE_ENABLED")):
         raise RuntimeError("This pipeline requires the editor and lifecycle to remain dormant")
-    if config["vars"]["REVISION_COMPACTION_ENABLED"] != "false":
-        raise RuntimeError("Revision compaction must remain dormant in the release profile.")
     if not entry.is_file():
         raise RuntimeError(f"Missing Worker bundle entry {entry.name}")
     config["main"] = str(entry)
@@ -51,6 +49,8 @@ def release_config(path, entry):
 def configs(bundle, sha):
     web = release_config(ROOT / "web/wrangler.toml", bundle / "web/worker.js")
     api = release_config(ROOT / "workers/api/wrangler.toml", bundle / "api/index.js")
+    if api["vars"]["REVISION_COMPACTION_ENABLED"] != "false":
+        raise RuntimeError("Revision compaction must remain dormant in the release profile.")
     if web["services"] != [{"binding": "SHEETS", "service": api["name"]}]:
         raise RuntimeError("The web Worker must bind the release API Worker")
     if not list((bundle / "migrations").glob("*.sql")):

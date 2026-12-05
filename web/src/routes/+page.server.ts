@@ -34,15 +34,16 @@ export const load: PageServerLoad = async (event) => {
   }
   const frozen = !!member && readOnly(event);
   const canEdit = !!member?.canEdit && !frozen;
+  const saved = member && !event.locals.retrySave ? await readSheet(event, member.subject) : null;
   return {
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true, requestId, signedIn: !!member,
-    canViewVersions: !!member?.canRead && event.locals.env.REVISION_COMPACTION_ENABLED === 'true',
+    canViewVersions: saved?.canViewVersions ?? false,
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     canExport: member?.canExport ?? false,
-    saved: member && !event.locals.retrySave ? await readSheet(event, member.subject) : null
+    saved
   };
 };
 

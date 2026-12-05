@@ -202,6 +202,7 @@ if (remote) {
     const closures = [];
     let failDeletes = false;
     let failAck = false;
+    let historyFailure;
     let beforePut;
     const mf = new Miniflare(convertV4MiniflareOptions({
       workers: [
@@ -216,12 +217,12 @@ if (remote) {
           compatibilityFlags: ['enable_ctx_exports'],
           ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },
           bindings: {
-            DATA_LIFECYCLE_ENABLED: 'true', REVISION_COMPACTION_ENABLED: 'true', SHEETS_TEST_ENABLED: 'true', SHEETS_ORIGIN: origin, CORE_ISSUER: issuer,
+            DATA_LIFECYCLE_ENABLED: 'true', SHEETS_TEST_ENABLED: 'true', SHEETS_ORIGIN: origin, CORE_ISSUER: issuer,
             CORE_CLIENT_ID: 'matrix', SHEETS_COOKIE_KEY: key
           },
           serviceBindings: {
             ASSETS: () => new Response(null, { status: 404 }),
-            SHEETS: 'api',
+            SHEETS: 'api-fixture',
             CORE_AUTH: request => {
               const url = new URL(request.url);
               assert.equal(url.origin, issuer);
@@ -236,6 +237,28 @@ if (remote) {
               assert.equal(url.pathname, '/billing/v1/entitlements');
               if (billingDown) return new Response(null, { status: 503 });
               return Response.json({ apps: grant.apps, export_apps: grant.export_apps, account_id: grant.account_id ?? account_id });
+            }
+          }
+        },
+        {
+          name: 'api-fixture',
+          modules: true,
+          script: `export default {
+            async fetch(request, env) {
+              if (new URL(request.url).pathname === '/versions') {
+                const fixture = await env.HISTORY_FAILURE.fetch('https://fixture.invalid/');
+                if (fixture.status === 503) throw new Error('Synthetic service failure');
+                if (fixture.status === 200) return fixture;
+              }
+              return env.API.fetch(request);
+            }
+          };`,
+          serviceBindings: {
+            API: 'api',
+            HISTORY_FAILURE: () => {
+              if (historyFailure === 'binding') return new Response(null, { status: 503 });
+              if (historyFailure === 'json') return new Response('unreadable fixture');
+              return new Response(null, { status: 204 });
             }
           }
         },
@@ -485,11 +508,14 @@ if (remote) {
       const concurrentSave = call(`/?/save&sheet=${versionsHead.id}`, member, 303, save('Concurrent save', versionsHead.revision));
       await Promise.race([putStarted.promise, concurrentSave.then(() => assert.fail('Save never reached Kofra PUT'))]);
       try {
+        const markStarted = Math.floor(Date.now() / 1000);
         await tick();
-        const marked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ? AND compact_after IS NOT NULL')
+        const marked = await db.prepare('SELECT revision, compact_after FROM retained_versions WHERE owner = ? AND compact_after IS NOT NULL')
           .bind(ownerKey).all();
         assert.deepEqual(new Set(marked.results.map(row => row.revision)),
           new Set([0, 1, 3, 5, 7].map(i => revisions[i])));
+        assert.ok(marked.results.every(row => row.compact_after > markStarted + 125),
+          'Deletion starts after the restore authorization window, including clock skew');
         assert.equal(countObjects(), 16, 'Read grace keeps objects before the due time');
         await db.prepare('UPDATE retained_versions SET compact_after = 1 WHERE owner = ? AND compact_after IS NOT NULL').bind(ownerKey).run();
         failDeletes = true;
@@ -511,12 +537,23 @@ if (remote) {
       }
       const afterConcurrent = await savedHead();
       assert.notEqual(afterConcurrent.revision, versionsHead.revision);
-      assert.ok((await call('/?sheet=' + versionsHead.id, member, 200)).text.includes('Concurrent save'));
+      const reloaded = await call('/?sheet=' + versionsHead.id, member, 200);
+      assert.ok(reloaded.text.includes('Concurrent save'));
+      assert.ok(reloaded.text.includes('href="/versions?sheet=' + versionsHead.id + '"'));
       const history = (await call('/versions?sheet=' + versionsHead.id, member, 200)).text;
       assert.ok(history.includes(revisions[2]) && !history.includes(revisions[0]));
       await call('/versions?sheet=' + versionsHead.id, foreign, 403);
       const restorePath = `/versions?/restore&sheet=${versionsHead.id}`;
       const restoreForm = (source, expected) => (new URLSearchParams({ revision: expected, restore: source }));
+      for (const failure of ['binding', 'json']) {
+        historyFailure = failure;
+        const historyError = await call('/versions?sheet=' + versionsHead.id, member, 503);
+        assert.ok(historyError.text.includes('Could not open version history. Try again.'));
+        const restoreError = await call(restorePath, member, 503, restoreForm(revisions[2], afterConcurrent.revision));
+        assert.ok(restoreError.text.includes('Could not confirm the restore. Reopen the editor before retrying.'));
+        assert.equal((await savedHead()).revision, afterConcurrent.revision);
+      }
+      historyFailure = undefined;
       await call(restorePath, member, 409, restoreForm(revisions[2], versionsHead.revision));
       await call(restorePath, member, 404, restoreForm(revisions[0], afterConcurrent.revision));
       await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON sheets BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
