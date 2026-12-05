@@ -3,7 +3,7 @@ name: test-site-sweep
 # Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
 # deleted automatically. Deletes each `ts-riaklo-sheets<slug>` Worker with its D1, R2,
 # queues, KV and Hyperdrive after 24 h idle or 72 h since creation. Sheets
-# row slugs share the account and project prefix with core. Based on Sonari #16.
+# row slugs share the account and project prefix with core.
 
 on:
   pull_request:
