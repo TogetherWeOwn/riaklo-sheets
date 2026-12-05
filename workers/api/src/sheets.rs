@@ -292,7 +292,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
 
 #[wasm_bindgen(inline_js = r#"
 export function emitRequestError(requestId, status, method, route, cause) {
-    const fields = { message: "sheet_request_failed", requestId, status, method, route };
+    const fields = { message: "sheet_request_failed", event: "sheet_request_failed", requestId, status, method, route };
     if (cause) fields.cause = cause;
     if (status >= 500) {
         console.error(fields);
@@ -308,7 +308,7 @@ extern "C" {
         status: u16,
         method: &str,
         route: &str,
-        cause: Option<String>,
+        cause: Option<&str>,
     );
 }
 
@@ -323,21 +323,48 @@ fn log_route(path: &str) -> &'static str {
     }
 }
 
-// Application failures carry fixed messages. Other errors keep only their kind
-// because runtime and D1 messages can echo request data.
-fn failure_cause(error: &Error) -> String {
+// Application failures this Worker raises. Any other message is logged as a
+// generic label so request data in a future message cannot reach the logs.
+const APP_FAILURES: &[&str] = &[
+    "Account purge needs retry",
+    "Closure acknowledgement failed",
+    "Closure delivery unavailable",
+    "Invalid closure delivery",
+    "Invalid lane",
+    "Invalid owner scope",
+    "Invalid sheet encoding",
+    "Member deletion needs retry",
+    "Saved version unavailable",
+    "Sheet body unavailable",
+    "Sheet body write failed",
+    "Storage configuration invalid",
+    "Storage credentials invalid",
+    "Storage deletion failed",
+    "Storage key outside cleanup prefix",
+    "Storage listing failed",
+    "Unexpected storage listing",
+    "Version expiry needs retry",
+];
+
+// Runtime and D1 messages can echo request data, so only their kind is logged.
+fn failure_cause(error: &Error) -> &'static str {
     match error {
-        Error::RustError(message) => message.chars().take(80).collect(),
-        Error::D1(_) => "D1 request failed".into(),
+        Error::RustError(message) if message.starts_with("Binding `") => "Binding unavailable",
+        Error::RustError(message) => APP_FAILURES
+            .iter()
+            .find(|known| **known == message)
+            .copied()
+            .unwrap_or("Application error"),
+        Error::D1(_) => "D1 request failed",
         Error::JsError(_) | Error::Internal(_) | Error::UnknownJsError { .. } => {
-            "Runtime call failed".into()
+            "Runtime call failed"
         }
-        Error::BindingError(_) => "Binding unavailable".into(),
+        Error::BindingError(_) => "Binding unavailable",
         Error::Json(_) | Error::SerdeJsonError(_) | Error::SerdeWasmBindgenError(_) => {
-            "Serialization failed".into()
+            "Serialization failed"
         }
-        Error::BadEncoding | Error::Utf8Error(_) => "Invalid encoding".into(),
-        _ => "Internal error".into(),
+        Error::BadEncoding | Error::Utf8Error(_) => "Invalid encoding",
+        _ => "Internal error",
     }
 }
 

@@ -4,33 +4,35 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 
-const api = resolve(process.env.SHEETS_API_BUNDLE ?? '../workers/api/build');
+const bundle = resolve(process.env.SHEETS_API_BUNDLE ?? '../workers/api/build');
+
+const api = (name, lane) => ({
+  name,
+  modulesRoot: bundle,
+  modules: [
+    { type: 'ESModule', path: resolve(bundle, 'index.js') },
+    { type: 'CompiledWasm', path: resolve(bundle, 'index_bg.wasm') }
+  ],
+  compatibilityDate: '2026-12-04',
+  bindings: {
+    SHEETS_TEST_ENABLED: 'true',
+    CORE_ISSUER: 'https://ts-riaklo-sheetserrors-core.example.workers.dev',
+    TEST_LANE: lane
+  },
+  // No migrations: every query fails with a D1 error that names the missing table.
+  d1Databases: ['SHEETS_DB']
+});
 
 test('API failures log the request ID, route and a fixed cause', async () => {
   const logs = [];
   const mf = new Miniflare(convertV4MiniflareOptions({
     handleStructuredLogs: log => logs.push(log),
-    workers: [{
-      name: 'api',
-      modulesRoot: api,
-      modules: [
-        { type: 'ESModule', path: resolve(api, 'index.js') },
-        { type: 'CompiledWasm', path: resolve(api, 'index_bg.wasm') }
-      ],
-      compatibilityDate: '2026-12-04',
-      bindings: {
-        SHEETS_TEST_ENABLED: 'true',
-        CORE_ISSUER: 'https://ts-riaklo-sheetserrors-core.example.workers.dev',
-        TEST_LANE: 'sheetserrors'
-      },
-      // No migrations: every query fails with a D1 error that names the missing table.
-      d1Databases: ['SHEETS_DB']
-    }]
+    workers: [api('api', 'sheetserrors'), api('misconfigured', 'INVALID')]
   }));
   try {
-    const call = async (path, init) => {
+    const call = async (path, init, worker = 'api') => {
       const requestId = randomUUID();
-      const response = await mf.dispatchFetch(`https://sheets.internal${path}`, {
+      const response = await (await mf.getWorker(worker)).fetch(`https://sheets.internal${path}`, {
         ...init,
         headers: { 'x-request-id': requestId, ...init?.headers }
       });
@@ -39,7 +41,8 @@ test('API failures log the request ID, route and a fixed cause', async () => {
       return { requestId, status: response.status };
     };
     const entry = async requestId => {
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      // workerd delivers logs asynchronously; allow for a slow CI runner.
+      for (const until = Date.now() + 10_000; Date.now() < until;) {
         const found = logs.find(log => log.message.includes(requestId));
         if (found) return found;
         await new Promise(done => setTimeout(done, 20));
@@ -68,6 +71,11 @@ test('API failures log the request ID, route and a fixed cause', async () => {
     assert.equal(unknown.status, 404);
     assert.ok((await entry(unknown.requestId)).message.includes("route: '/:other'"));
     assert.ok(logs.every(log => !log.message.includes('private-path-segment')));
+
+    // Application failures log their own fixed message.
+    const invalid = await call('/admission', { method: 'POST', headers: { 'x-sheet-subject': 'fixture' } }, 'misconfigured');
+    assert.equal(invalid.status, 503);
+    assert.ok((await entry(invalid.requestId)).message.includes("cause: 'Invalid lane'"));
   } finally {
     await mf.dispose();
   }
