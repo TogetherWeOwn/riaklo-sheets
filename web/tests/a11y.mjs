@@ -10,6 +10,17 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   const save = page.getByRole('button', { name: 'Save changes', exact: true });
   const exportGrid = page.getByRole('button', { name: 'Export grid CSV', exact: true });
 
+  async function assertVisibleCell(address) {
+    assert.equal(await cell(address).evaluate(el => {
+      const viewport = el.closest('.viewport').getBoundingClientRect();
+      const rowHeader = el.parentElement.querySelector('th').getBoundingClientRect();
+      const columnHeader = el.closest('table').querySelector('thead').getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return rect.left >= rowHeader.right - 1 && rect.right <= viewport.right
+        && rect.top >= viewport.top + columnHeader.height - 1 && rect.bottom <= viewport.bottom;
+    }), true, `Sticky headers must leave the focused cell ${address} visible`);
+  }
+
   await page.waitForFunction(() => document.querySelector('[data-cell="A1"]')?.tabIndex === 0);
   await audit('Empty sheet');
   await tabTo(page, cell('A1'));
@@ -41,14 +52,7 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await assertFocused(cell('H1'));
   await page.keyboard.press('Control+End');
   await assertFocused(cell('H12'));
-  assert.equal(await cell('H12').evaluate(el => {
-    const viewport = el.closest('.viewport').getBoundingClientRect();
-    const rowHeader = el.parentElement.querySelector('th').getBoundingClientRect();
-    const columnHeader = el.closest('table').querySelector('thead').getBoundingClientRect();
-    const rect = el.getBoundingClientRect();
-    return rect.left >= rowHeader.right - 1 && rect.right <= viewport.right
-      && rect.top >= viewport.top + columnHeader.height - 1 && rect.bottom <= viewport.bottom;
-  }), true, 'Sticky headers must leave the focused cell visible');
+  await assertVisibleCell('H12');
   await page.keyboard.press('Tab');
   await assertFocused(page.getByRole('button', { name: 'Add row', exact: true }));
   await page.keyboard.press('Shift+Tab');
@@ -98,6 +102,7 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await open();
   assert.equal(await field('B1').inputValue(), '43');
   const file = page.getByLabel('Import CSV', { exact: true });
+  await file.and(page.locator(':enabled')).waitFor();
   await file.setInputFiles({
     name: 'synthetic.csv', mimeType: 'text/csv',
     buffer: Buffer.from(Array.from({ length: 101 }, (_, index) => String(index + 1)).join('\r\n'))
@@ -112,9 +117,11 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await assertFocused(cell('H101'));
   await page.keyboard.press('Home');
   await assertFocused(cell('A101'));
+  await assertVisibleCell('A101');
   assert.equal(await field('A101').inputValue(), '101');
   await page.keyboard.press('ArrowUp');
   await assertFocused(cell('A100'));
+  await assertVisibleCell('A100');
 
   await page.emulateMedia({ colorScheme: 'dark' });
   await audit('Populated sheet in dark mode');
