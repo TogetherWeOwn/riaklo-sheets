@@ -5,7 +5,10 @@ import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async (event) => {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
-  if (event.params.step === 'start') redirect(303, await beginSignIn(event));
+  if (event.params.step === 'start') {
+    const url = await beginSignIn(event);
+    redirect(303, url, { external: [event.locals.env.CORE_ISSUER ?? ''] });
+  }
   if (event.params.step !== 'signout') failRequest(event, 404, 'Page unavailable.');
   signOut(event);
   redirect(303, '/');
