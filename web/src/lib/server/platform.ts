@@ -17,11 +17,14 @@ export interface WorkerEnv {
   SHEETS?: Fetcher;
 }
 
-export function preview(event: RequestEvent) {
-  const env = event.locals.env;
+export function previewEnabled(env: WorkerEnv | undefined, url: URL) {
   return env?.SHEETS_TEST_ENABLED === 'true'
-    && env.SHEETS_ORIGIN === event.url.origin
-    && /^ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);
+    && env.SHEETS_ORIGIN === url.origin
+    && /^ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/.test(url.hostname);
+}
+
+export function preview(event: RequestEvent) {
+  return previewEnabled(event.locals.env, event.url);
 }
 
 export function failRequest(event: RequestEvent, status: number, message: string): never {

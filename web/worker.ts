@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
-import type { WorkerEnv } from './src/lib/server/platform';
+import { previewEnabled, type WorkerEnv } from './src/lib/server/platform';
 // @ts-expect-error The adapter writes this module at build time.
 import app from './.svelte-kit/cloudflare/worker/index.js';
 
@@ -66,8 +66,8 @@ export default {
     // Web Analytics needs an origin referrer without document paths or queries.
     if (html && !attachment) response.headers.set('referrer-policy', 'strict-origin');
     // A native sign-in form can redirect only to the configured issuer.
-    const formRedirectOrigins = url.pathname === '/' && env.SHEETS_TEST_ENABLED === 'true'
-      && env.SHEETS_ORIGIN === url.origin && env.CORE_ISSUER ? [env.CORE_ISSUER] : [];
+    const formRedirectOrigins = url.pathname === '/' && previewEnabled(env, url) && env.CORE_ISSUER
+      ? [env.CORE_ISSUER] : [];
     const nonce = secureResponse(response.headers, formRedirectOrigins);
     if (!nonce || !response.body || attachment || request.method === 'HEAD') return response;
     const rewriter = new HTMLRewriter().on('[data-request-id]', {

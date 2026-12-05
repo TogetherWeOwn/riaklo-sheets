@@ -1,9 +1,9 @@
-use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 mod lifecycle;
 
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use uuid::Uuid;
 use worker::*;
 

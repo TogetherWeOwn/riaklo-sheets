@@ -99,6 +99,7 @@ test('public help and web errors include the expected references and RUM', { tim
   for (const path of ['/', ...supportLinks]) {
     const response = await get(path);
     assert.equal(response.status, 200, path);
+    assert.ok(response.headers.get('content-security-policy')?.split('; ').includes("form-action 'self'"), path);
     const html = await response.text();
     checkRum(response, html);
     const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? '';
