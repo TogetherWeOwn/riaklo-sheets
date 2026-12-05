@@ -28,9 +28,10 @@
   let csvError = $state<{ message: string; requestId: string }>();
   let gridStatus = $state('');
   let saving = $state(false);
-  let saveRequestError = $state<string>();
-  const saveErrorId = $derived(saveRequestError ?? form?.requestId);
-  const saveError = $derived(saveRequestError ? 'The save could not be confirmed. Try again or reopen the saved sheet.' : form?.message);
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? requestId : form?.requestId);
+  const saveError = $derived(saveRequestError?.message ?? form?.message);
+  const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
   let converting = $state<'import' | 'export'>();
   let ready = $state(false);
   const busy = $derived(!ready || saving || !!converting);
@@ -61,7 +62,14 @@
     return async ({ result, update }) => {
       try {
         if (result.type === 'error') {
-          saveRequestError = result.error?.requestId ?? crypto.randomUUID();
+          const requestId = result.error?.requestId;
+          const retry = result.status === undefined ? !requestId : result.status >= 500;
+          saveRequestError = {
+            requestId,
+            retry,
+            message: retry ? 'The save could not be confirmed. Try again or reopen the saved sheet.'
+              : result.error?.message ?? 'The save request was rejected.'
+          };
           return;
         }
         if (result.type === 'success' && result.data?.savedHead) {
@@ -235,7 +243,7 @@
   <div class="toolbar">
     {#if canEdit}
       <button type="submit" disabled={!ready || oversized} aria-disabled={readonly || oversized}>
-        {saveRequestError || form?.retrySave ? (revision ? 'Retry save' : 'Retry creating sheet') : saved ? 'Save changes' : 'Create sheet'}
+        {retrySave ? (revision ? 'Retry save' : 'Retry creating sheet') : saved ? 'Save changes' : 'Create sheet'}
       </button>
     {:else if saved}
       <p>Read-only</p>
@@ -250,7 +258,7 @@
     {/if}
   </div>
   <p class="feedback" role="status">{saveStatus}</p>
-  <p class="feedback" role="alert">{#if saveError}{revision ? 'Save failed.' : 'Create sheet failed.'} {saveError} Request ID <code>{saveErrorId}</code>{/if}</p>
+  <p class="feedback" role="alert">{#if saveError}{revision ? 'Save failed.' : 'Create sheet failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
   {#if saveError}
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}
