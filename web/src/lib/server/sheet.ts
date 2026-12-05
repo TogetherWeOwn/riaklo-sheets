@@ -2,13 +2,25 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { parseSheet } from '#lib/sheet.ts';
 import { failRequest } from './platform';
 
-export async function sheetRequest(event: RequestEvent, subject: string, save?: { body: string; revision: string }) {
-  const binding = event.locals.env.SHEETS;
-  if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
+export const sheetUuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+export const unavailableSheet = 'You do not have access to this sheet.';
+
+export function sheetHeaders(event: RequestEvent, subject: string) {
   const headers = new Headers({
     'x-sheet-subject': subject,
     'x-request-id': event.locals.requestId
   });
+  const targets = event.url.searchParams.getAll('sheet');
+  if (targets.length) {
+    if (targets.length !== 1 || !sheetUuid.test(targets[0])) failRequest(event, 403, unavailableSheet);
+    headers.set('x-sheet-id', targets[0]);
+  }
+  return headers;
+}
+
+export async function sheetRequest(event: RequestEvent, headers: Headers, save?: { body: string; revision: string }) {
+  const binding = event.locals.env.SHEETS;
+  if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   if (save?.revision) headers.set('if-match', save.revision);
   return binding.fetch('https://sheets.internal/sheet', {
     headers, method: save ? 'PUT' : 'GET', body: save?.body
@@ -16,11 +28,12 @@ export async function sheetRequest(event: RequestEvent, subject: string, save?: 
 }
 
 export async function readSheet(event: RequestEvent, subject: string) {
-  const response = await sheetRequest(event, subject);
+  const response = await sheetRequest(event, sheetHeaders(event, subject));
+  if (response.status === 403) failRequest(event, 403, unavailableSheet);
   if (!response.ok) failRequest(event, 503, 'Could not open the saved sheet. Try again.');
-  const stored = await response.json() as { body: string; revision: string } | null;
+  const stored = await response.json() as { id: string; body: string; revision: string } | null;
   if (!stored) return null;
   const sheet = parseSheet(stored.body);
-  if (!sheet) failRequest(event, 503, 'Could not read the saved sheet.');
-  return { sheet, revision: stored.revision };
+  if (!sheet || !sheetUuid.test(stored.id)) failRequest(event, 503, 'Could not read the saved sheet.');
+  return { sheet, id: stored.id, revision: stored.revision };
 }

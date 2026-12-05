@@ -8,13 +8,15 @@
   } from './sheet';
 
   interface Props {
-    saved: { sheet: Sheet; revision: string } | null;
+    saved: { id: string; sheet: Sheet; revision: string } | null;
     form: { sheet: Sheet | null; revision: string; message: string; requestId: string } | null;
     requestId: string;
     signedIn: boolean;
+    canEdit: boolean;
+    canExport: boolean;
   }
 
-  let { saved, form, requestId, signedIn }: Props = $props();
+  let { saved, form, requestId, signedIn, canEdit, canExport }: Props = $props();
   let sheet = $state(untrack(() => form?.sheet ?? saved?.sheet ?? emptySheet()));
   const revision = untrack(() => form?.revision ?? saved?.revision ?? '');
   let active = $state('');
@@ -23,7 +25,10 @@
   let saving = $state(false);
   let converting = $state<'import' | 'export'>();
   let ready = $state(false);
-  const locked = $derived(!ready || saving || !!converting || !signedIn);
+  const busy = $derived(!ready || saving || !!converting);
+  const readonly = $derived(busy || !canEdit);
+  const target = $derived(saved ? `sheet=${saved.id}` : '');
+  const sheetQuery = $derived(target ? '?' + target : '');
   const rowsPerPage = 100;
   let page = $state(0);
   const pageCount = $derived(Math.ceil(sheet.rows / rowsPerPage));
@@ -48,7 +53,7 @@
   }
 
   async function convert(operation: 'import' | 'export', input: BodyInit) {
-    const response = await fetch('/' + operation, {
+    const response = await fetch('/' + operation + sheetQuery, {
       method: 'POST', headers: { accept: 'application/json' }, body: input
     });
     if (response.ok) return response;
@@ -63,7 +68,7 @@
   }
 
   async function replaceFromCsv() {
-    if (!file || locked) return;
+    if (!file || readonly) return;
     if (file.size > maxCsvBytes) {
       csvError = { message: 'Choose a CSV file up to 1 MiB.', requestId };
       return;
@@ -84,7 +89,7 @@
   }
 
   async function exportGrid() {
-    if (locked) return;
+    if (busy || !canExport) return;
     converting = 'export';
     csvError = undefined;
     try {
@@ -107,7 +112,7 @@
   }
 </script>
 
-<form method="POST" action="/?/save" aria-label="Sheet editor" use:enhance={() => {
+<form method="POST" action={'/?/save' + (target ? '&' + target : '')} aria-label="Sheet editor" use:enhance={() => {
   saving = true;
   return async ({ update }) => {
     try { await update({ reset: false }); }
@@ -120,23 +125,25 @@
   <noscript><p>Enable JavaScript to edit this sheet.</p></noscript>
 
   <div class="toolbar">
-    <button type="submit" disabled={locked || oversized}>
-      {saved ? 'Save changes' : 'Create sheet'}
-    </button>
-    {#if signedIn}<button type="button" disabled={locked} onclick={exportGrid}>Export grid CSV</button>{/if}
-    {#if saved && signedIn}<a href="/export" download>Export saved CSV</a>{/if}
+    {#if canEdit}
+      <button type="submit" disabled={readonly || oversized}>{saved ? 'Save changes' : 'Create sheet'}</button>
+    {:else if saved}
+      <p>Read-only</p>
+    {/if}
+    {#if canExport}<button type="button" disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
+    {#if saved && canExport}<a href={'/export' + sheetQuery} download>Export saved CSV</a>{/if}
     <p role="status">{saving ? 'Saving…' : converting === 'import' ? 'Importing CSV…' : converting === 'export' ? 'Preparing CSV…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</p>
   </div>
   {#if form?.message}
     <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}
-  {#if oversized}
-    <p role="alert">This sheet exceeds 128 KiB. Export the grid as CSV or remove some cell content before saving. Request ID <code>{requestId}</code></p>
+  {#if oversized && canEdit}
+    <p role="alert">This sheet exceeds 128 KiB. {canExport ? 'Export the grid as CSV or remove' : 'Remove'} some cell content before saving. Request ID <code>{requestId}</code></p>
   {/if}
 
   <p id="formula-help">
-    Select a cell to edit its value or formula. Try <code>=A1</code> or <code>=SUM(A1:A5)</code>.
+    {#if canEdit}Select a cell to edit its value or formula. Try <code>=A1</code> or <code>=SUM(A1:A5)</code>.{/if}
     Functions include SUM, AVERAGE, MIN, MAX, and COUNT.
   </p>
   {#if hasFormulaErrors}
@@ -146,7 +153,7 @@
   {#if pageCount > 1}
     <div class="toolbar">
       <label for="sheet-row-page">Visible rows</label>
-      <select id="sheet-row-page" bind:value={page} disabled={locked}>
+      <select id="sheet-row-page" bind:value={page} disabled={busy}>
         {#each Array(pageCount) as _, index (index)}
           <option value={index}>{index * rowsPerPage + 1}–{Math.min((index + 1) * rowsPerPage, sheet.rows)}</option>
         {/each}
@@ -175,7 +182,7 @@
               {@const value = values.get(key)}
               <td class:invalid={typeof value === 'object'}>
                 <textarea rows="1" wrap="off" aria-label={'Cell ' + key} spellcheck="false"
-                  maxlength={maxCellLength} readonly={locked}
+                  maxlength={maxCellLength} {readonly}
                   value={active === key ? sheet.cells[key] ?? '' : cellText(value)}
                   onfocus={() => active = key} onblur={() => active = ''}
                   oninput={(event) => edit(key, event.currentTarget.value)}></textarea>
@@ -186,21 +193,21 @@
       </tbody>
     </table>
   </div>
-  {#if signedIn}
+  {#if canEdit}
     <div class="toolbar">
-      <button type="button" disabled={locked || sheet.rows >= maxRows} onclick={addRow}>Add row</button>
-      <button type="button" disabled={locked || sheet.columns >= maxColumns} onclick={() => sheet.columns++}>Add column</button>
+      <button type="button" disabled={readonly || sheet.rows >= maxRows} onclick={addRow}>Add row</button>
+      <button type="button" disabled={readonly || sheet.columns >= maxColumns} onclick={() => sheet.columns++}>Add column</button>
     </div>
     <div class="toolbar import">
       <label for="csv-file">Import CSV</label>
-      <input id="csv-file" type="file" accept=".csv,text/csv" disabled={locked}
+      <input id="csv-file" type="file" accept=".csv,text/csv" disabled={readonly}
         aria-describedby="csv-limits"
         onchange={(event) => { file = event.currentTarget.files?.[0]; csvError = undefined; }} />
-      <button type="button" disabled={locked || !file} onclick={replaceFromCsv}>Replace grid with CSV</button>
+      <button type="button" disabled={readonly || !file} onclick={replaceFromCsv}>Replace grid with CSV</button>
     </div>
     <p id="csv-limits">UTF-8 CSV, up to 1 MiB, 10,000 rows, and 26 columns.</p>
-    {#if csvError}<p role="alert">{csvError.message} Request ID <code>{csvError.requestId}</code></p>{/if}
   {/if}
+  {#if csvError}<p role="alert">{csvError.message} Request ID <code>{csvError.requestId}</code></p>{/if}
 </form>
 
 <style>

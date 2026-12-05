@@ -1,7 +1,7 @@
 import {
   Configuration, None, buildAuthorizationUrl, calculatePKCECodeChallenge,
   randomNonce, randomPKCECodeVerifier, randomState, authorizationCodeGrant,
-  enableNonRepudiationChecks, fetchUserInfo, customFetch, ResponseBodyError, WWWAuthenticateChallengeError
+  enableNonRepudiationChecks, fetchUserInfo, customFetch
 } from 'openid-client';
 import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -11,14 +11,18 @@ const flowCookie = '__Host-sheet-signin';
 const sessionCookie = '__Host-sheet-session';
 const cookieOptions = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } as const;
 
-function core(event: RequestEvent) {
+function coreService(event: RequestEvent) {
   const issuer = event.locals.env.CORE_ISSUER;
   const client = event.locals.env.CORE_CLIENT_ID;
   const binding = event.locals.env.CORE_AUTH;
   if (!binding || !issuer || !/^https:\/\/[a-z\d.-]+\.workers\.dev$/.test(issuer) || !client) {
     failRequest(event, 503, 'Sign-in is temporarily unavailable.');
   }
-  // The core issuer exposes these endpoints in its OIDC discovery sheet.
+  return { issuer, client, binding };
+}
+
+function core(event: RequestEvent) {
+  const { issuer, client, binding } = coreService(event);
   const config = new Configuration({
     issuer,
     authorization_endpoint: issuer + '/authorize',
@@ -102,17 +106,61 @@ export function signOut(event: RequestEvent) {
   event.cookies.delete(sessionCookie, cookieOptions);
 }
 
-export async function signedInSubject(event: RequestEvent) {
+async function accountApi(event: RequestEvent, path: string, token: string) {
+  const { issuer, binding } = coreService(event);
+  let response: Response;
+  try {
+    response = await binding.fetch(issuer + path, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { authorization: `Bearer ${token}`, 'x-request-id': event.locals.requestId }
+    });
+  } catch {
+    failRequest(event, 503, 'Could not verify sheet access. Try again.');
+  }
+  if (response.status === 401) {
+    signOut(event);
+    return undefined;
+  }
+  if (!response.ok) failRequest(event, 503, 'Could not verify sheet access. Try again.');
+  return await response.json().catch(() => {
+    failRequest(event, 503, 'Could not verify sheet access. Try again.');
+  }) as unknown;
+}
+
+function appList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(app => typeof app === 'string');
+}
+
+export async function sheetMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
-  try {
-    const member = await fetchUserInfo(core(event), session.token, session.subject);
-    return member.sub;
-  } catch (problem) {
-    if ((problem instanceof ResponseBodyError || problem instanceof WWWAuthenticateChallengeError) && problem.status === 401) {
-      signOut(event);
-      return null;
-    }
+
+  const account = await accountApi(event, '/api/v1/account-session', session.token) as {
+    sub?: unknown; account_id?: unknown; delete_after?: unknown;
+  } | null | undefined;
+  if (account === undefined) return null;
+  const deadline = account?.delete_after;
+  if (!account || !session.subject || account.sub !== session.subject ||
+      typeof account.account_id !== 'string' || !account.account_id ||
+      (deadline !== null && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline <= 0))) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
+
+  const entitlements = await accountApi(event, '/billing/v1/entitlements', session.token) as {
+    account_id?: unknown; apps?: unknown; export_apps?: unknown;
+  } | null | undefined;
+  if (entitlements === undefined) return null;
+  if (!entitlements || entitlements.account_id !== account.account_id || !appList(entitlements.apps) ||
+      !appList(entitlements.export_apps)) {
+    failRequest(event, 503, 'Could not verify sheet access. Try again.');
+  }
+
+  const canRead = entitlements.apps.includes('sheets');
+  return {
+    subject: session.subject,
+    canRead,
+    canEdit: canRead && deadline === null,
+    canExport: entitlements.export_apps.includes('sheets')
+  };
 }
