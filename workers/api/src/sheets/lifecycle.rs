@@ -366,12 +366,17 @@ async fn expire_versions(env: &Env, store: &ObjectStore, compaction_enabled: boo
         .results::<Version>()?;
     let mut failed = false;
     for version in versions {
-        let workspace = Workspace::for_owner(env, version.owner)?;
-        let revision = Uuid::parse_str(&version.revision)
-            .map_err(|_| Error::from("Invalid retained revision"))?;
-        if revision.to_string() != version.revision {
-            return Err("Invalid retained revision".into());
-        }
+        let Ok(workspace) = Workspace::for_owner(env, version.owner) else {
+            failed = true;
+            continue;
+        };
+        let Some(revision) = Uuid::parse_str(&version.revision)
+            .ok()
+            .filter(|revision| revision.to_string() == version.revision)
+        else {
+            failed = true;
+            continue;
+        };
         // Acquiring the reservation first and committing fresh UUIDs ensures
         // a due key cannot become the head after this query.
         if store

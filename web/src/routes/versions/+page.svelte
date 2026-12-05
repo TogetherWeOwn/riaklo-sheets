@@ -10,13 +10,16 @@
 
 <h1>Version history</h1>
 <p><a href={back}>Back to your sheet</a></p>
+{#if data.versions.length > 0}
+  <p id="version-timestamp">Older versions may show the time they were replaced.</p>
+{/if}
 {#if data.versions.length === 0}
   <p>No earlier versions are available.</p>
 {:else if data.canRestore}
   <form method="POST" action={restore}>
     <input type="hidden" name="revision" value={data.head.revision} />
-    <label for="version">Saved version (UTC)</label>
-    <select id="version" name="restore" required>
+    <label for="version">Version (UTC)</label>
+    <select id="version" name="restore" aria-describedby="version-timestamp" required>
       <option value="" selected disabled>Choose a version</option>
       {#each data.versions as version (version.revision)}
         <option value={version.revision}>
