@@ -8,6 +8,7 @@ declare global {
       env: WorkerEnv;
       retrySave?: boolean;
       verifiedSession?: boolean;
+      dataFailureStatus?: number;
       deniedSave?: { signedIn: boolean; canExportSaved: boolean };
     }
   }
