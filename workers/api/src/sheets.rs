@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use uuid::Uuid;
+use wasm_bindgen::prelude::*;
 use worker::*;
 
 const MAX_BODY_BYTES: usize = 128 * 1024;
@@ -289,6 +290,84 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
     }
 }
 
+#[wasm_bindgen(inline_js = r#"
+export function emitRequestError(requestId, status, method, route, cause) {
+    const fields = { message: "sheet_request_failed", event: "sheet_request_failed", requestId, status, method, route };
+    if (cause) fields.cause = cause;
+    if (status >= 500) {
+        console.error(fields);
+    } else {
+        console.warn(fields);
+    }
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = emitRequestError)]
+    fn emit_request_error(
+        request_id: &str,
+        status: u16,
+        method: &str,
+        route: &str,
+        cause: Option<&str>,
+    );
+}
+
+fn log_route(path: &str) -> &'static str {
+    match path {
+        "/versions" => "/versions",
+        "/admission" => "/admission",
+        "/csv/import" => "/csv/import",
+        "/csv/export" => "/csv/export",
+        "/sheet" => "/sheet",
+        _ => "/:other",
+    }
+}
+
+// Application failures this Worker raises. Any other message is logged as a
+// generic label so request data in a future message cannot reach the logs.
+const APP_FAILURES: &[&str] = &[
+    "Account purge needs retry",
+    "Closure acknowledgement failed",
+    "Closure delivery unavailable",
+    "Invalid closure delivery",
+    "Invalid lane",
+    "Invalid owner scope",
+    "Invalid sheet encoding",
+    "Member deletion needs retry",
+    "Saved version unavailable",
+    "Sheet body unavailable",
+    "Sheet body write failed",
+    "Storage configuration invalid",
+    "Storage credentials invalid",
+    "Storage deletion failed",
+    "Storage key outside cleanup prefix",
+    "Storage listing failed",
+    "Unexpected storage listing",
+    "Version expiry needs retry",
+];
+
+// Runtime and D1 messages can echo request data, so only their kind is logged.
+fn failure_cause(error: &Error) -> &'static str {
+    match error {
+        Error::RustError(message) if message.starts_with("Binding `") => "Binding unavailable",
+        Error::RustError(message) => APP_FAILURES
+            .iter()
+            .find(|known| **known == message)
+            .copied()
+            .unwrap_or("Application error"),
+        Error::D1(_) => "D1 request failed",
+        Error::JsError(_) | Error::Internal(_) | Error::UnknownJsError { .. } => {
+            "Runtime call failed"
+        }
+        Error::BindingError(_) => "Binding unavailable",
+        Error::Json(_) | Error::SerdeJsonError(_) | Error::SerdeWasmBindgenError(_) => {
+            "Serialization failed"
+        }
+        Error::BadEncoding | Error::Utf8Error(_) => "Invalid encoding",
+        _ => "Internal error",
+    }
+}
+
 #[event(fetch)]
 async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let request_id = req
@@ -296,16 +375,24 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get("x-request-id")?
         .and_then(|value| Uuid::parse_str(&value).ok())
         .unwrap_or_else(Uuid::new_v4);
+    let method = req.method();
+    let path = log_route(&req.path());
+    let mut cause = None;
     let mut response = match route(req, &env).await {
         Ok(response) => response,
-        Err(_) => Response::error("Sheet service temporarily unavailable.", 503)?,
+        Err(error) => {
+            cause = Some(failure_cause(&error));
+            Response::error("Sheet service temporarily unavailable.", 503)?
+        }
     };
     let status = response.status_code();
     if status >= 400 {
-        console_error!(
-            "sheet_request_failed request_id={} status={}",
-            request_id,
-            status
+        emit_request_error(
+            &request_id.to_string(),
+            status,
+            method.as_ref(),
+            path,
+            cause,
         );
         let message = response.text().await?;
         response = Response::builder()
