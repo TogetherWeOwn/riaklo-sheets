@@ -14,7 +14,12 @@
   });
 </script>
 
-<svelte:head><title>{data.appName}</title></svelte:head>
+<svelte:head>
+  <title>{data.appName}</title>
+  {#if !signedIn && data.signinIssuer}
+    <link rel="preconnect" href={data.signinIssuer} />
+  {/if}
+</svelte:head>
 
 <h1>Your sheet</h1>
 {#if !data.enabled}

@@ -1,4 +1,4 @@
-import { error, fail, redirect } from '@sveltejs/kit';
+import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
 import { parseSheet } from '#lib/sheet.ts';
 import { readEditorForm } from '#lib/server/form.ts';
 import { sheetMember } from '#lib/server/account.ts';
@@ -21,7 +21,10 @@ export const load: PageServerLoad = async (event) => {
   if (event.locals.deniedSave) {
     return { enabled: true, requestId, ...event.locals.deniedSave, canEdit: false, canExport: false, saved: null };
   }
-  const member = await sheetMember(event);
+  const member = await sheetMember(event).catch((problem: unknown) => {
+    if (!isHttpError(problem) || problem.status < 500) throw problem;
+    failRequest(event, 503, 'Could not open the editor. Try again.', 'open');
+  });
   if (!member && event.url.searchParams.has('sheet')) {
     failRequest(event, 401, 'Sign in before opening a sheet.');
   }
@@ -38,6 +41,7 @@ export const load: PageServerLoad = async (event) => {
   return {
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true, requestId, signedIn: !!member,
+    signinIssuer: member ? undefined : event.locals.env.CORE_ISSUER,
     canViewVersions: saved?.canViewVersions ?? false,
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
