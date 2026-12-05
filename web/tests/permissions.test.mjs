@@ -204,7 +204,7 @@ if (remote) {
     let failAck = false;
     let historyFailure;
     let beforePut;
-    const mf = new Miniflare(convertV4MiniflareOptions({
+    const options = {
       workers: [
         {
           name: 'web',
@@ -325,7 +325,14 @@ if (remote) {
           }
         }
       ]
-    }));
+    };
+    const apiConfig = options.workers.find(worker => worker.name === 'api');
+    options.workers.push({
+      ...apiConfig,
+      name: 'api-bytes',
+      bindings: { ...apiConfig.bindings, REVISION_BYTES_ENABLED: 'true' }
+    });
+    const mf = new Miniflare(convertV4MiniflareOptions(options));
 
     try {
       const db = await mf.getD1Database('SHEETS_DB', 'api');
@@ -477,8 +484,10 @@ if (remote) {
 
       await call('/?/save', member, 303, save('Delete synchronously'));
       const recreated = await db.prepare('SELECT id, revision FROM sheets WHERE owner = ?').bind(ownerKey).first();
+      const beforeDelete = storageRequests;
       const deleted = await call(`/?/delete&sheet=${recreated.id}`, member, 303, new URLSearchParams({ revision: recreated.revision, confirm: 'yes' }));
       assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+      assert.equal(storageRequests - beforeDelete, 2, 'Tracked data needs one DELETE and one empty-prefix LIST');
       assert.equal(await admission('owner'), 204, 'Item deletion keeps enrollment');
       await verifyEmpty();
 
@@ -491,6 +500,43 @@ if (remote) {
         revisions.push((await savedHead()).revision);
       }
       const versionsHead = await savedHead();
+      const beforeStaleSave = storageRequests;
+      const staleSave = await apiWorker.fetch('https://sheets.internal/sheet', {
+        method: 'PUT',
+        headers: {
+          'x-sheet-subject': 'owner',
+          'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
+          'if-match': revisions[0]
+        },
+        body: grid('Stale draft')
+      });
+      assert.equal(staleSave.status, 409, 'The reservation rejects a stale save without an explicit item ID');
+      await staleSave.body?.cancel();
+      assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
+      assert.deepEqual(await savedHead(), versionsHead);
+      const saveVia = (worker, ifMatch, text) => worker.fetch('https://sheets.internal/sheet', {
+        method: 'PUT',
+        headers: {
+          'x-sheet-subject': 'owner',
+          'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
+          'if-match': ifMatch
+        },
+        body: grid(text)
+      });
+      // A head exists, so an empty If-Match is a stale first save.
+      const emptyMatch = await saveVia(apiWorker, '', 'Blind overwrite');
+      assert.equal(emptyMatch.status, 409, 'An empty If-Match cannot overwrite an existing head');
+      await emptyMatch.body?.cancel();
+      assert.equal(storageRequests, beforeStaleSave, 'An empty If-Match never reaches object storage');
+      // With REVISION_BYTES_ENABLED the save keeps its head read; stale and empty still stop before storage.
+      const bytesApi = await mf.getWorker('api-bytes');
+      for (const ifMatch of [revisions[0], '']) {
+        const staleBytes = await saveVia(bytesApi, ifMatch, 'Stale draft');
+        assert.equal(staleBytes.status, 409, 'The flag-on save rejects a stale revision');
+        await staleBytes.body?.cancel();
+      }
+      assert.equal(storageRequests, beforeStaleSave, 'Flag-on stale saves never reach object storage');
+      assert.deepEqual(await savedHead(), versionsHead);
       const now = Math.floor(Date.now() / 1000);
       const hour = now - now % 3600;
       const day = now - now % 86400;

@@ -113,6 +113,9 @@ export function signOut(event: RequestEvent) {
 
 async function accountApi(event: RequestEvent, path: string, token: string) {
   const { issuer, binding } = coreService(event);
+  // undefined: the token was rejected. null: the check failed. The caller picks
+  // which one to report, so a request that is about to sign out never records a
+  // data failure for the other, unused check.
   let response: Response;
   try {
     response = await binding.fetch(issuer + path, {
@@ -121,16 +124,17 @@ async function accountApi(event: RequestEvent, path: string, token: string) {
       headers: { authorization: `Bearer ${token}`, 'x-request-id': event.locals.requestId }
     });
   } catch {
-    failRequest(event, 503, 'Could not verify sheet access. Try again.');
+    return null;
   }
   if (response.status === 401) {
-    signOut(event);
+    await response.body?.cancel().catch(() => {});
     return undefined;
   }
-  if (!response.ok) failRequest(event, 503, 'Could not verify sheet access. Try again.');
-  return await response.json().catch(() => {
-    failRequest(event, 503, 'Could not verify sheet access. Try again.');
-  }) as unknown;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  return await response.json().catch(() => null) as unknown;
 }
 
 function appList(value: unknown): value is string[] {
@@ -153,10 +157,17 @@ export async function sheetMember(event: RequestEvent) {
 }
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
-  const account = await accountApi(event, '/api/v1/account-session', token) as {
+  const [accountValue, billingValue] = await Promise.all([
+    accountApi(event, '/api/v1/account-session', token),
+    accountApi(event, '/billing/v1/entitlements', token)
+  ]);
+  const account = accountValue as {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null | undefined;
-  if (account === undefined) return null;
+  if (account === undefined) {
+    signOut(event);
+    return null;
+  }
   const deadline = account?.delete_after;
   if (!account || account.sub !== subject ||
       typeof account.account_id !== 'string' || !account.account_id ||
@@ -164,10 +175,13 @@ async function loadMember(event: RequestEvent, subject: string, token: string) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const entitlements = await accountApi(event, '/billing/v1/entitlements', token) as {
+  const entitlements = billingValue as {
     account_id?: unknown; apps?: unknown; export_apps?: unknown;
   } | null | undefined;
-  if (entitlements === undefined) return null;
+  if (entitlements === undefined) {
+    signOut(event);
+    return null;
+  }
   if (!entitlements || entitlements.account_id !== account.account_id || !appList(entitlements.apps) ||
       !appList(entitlements.export_apps)) {
     failRequest(event, 503, 'Could not verify sheet access. Try again.');

@@ -152,25 +152,61 @@ impl Workspace {
             return Ok(false);
         }
         let prefix = format!("{}/", self.prefix);
-        let page = store.list(&prefix, None).await?;
-        // Check the fence *after* LIST. If another invocation finished and a
-        // new item was created, this invocation cannot act on its listing.
-        let allowed = self.db.prepare(
-            "SELECT token FROM erasures WHERE owner = ?1 AND token = ?2
-             AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?1 AND writing = 1 AND expires > unixepoch())",
+        #[derive(Deserialize)]
+        struct KnownRevision {
+            revision: Option<String>,
+        }
+        // Metadata covers the common case. The bounded prefix readback still
+        // discovers orphan keys and confirms emptiness before releasing the fence.
+        let known = self.db.prepare(
+            "WITH known AS (
+                SELECT revision FROM sheets WHERE owner = ?1
+                UNION ALL SELECT revision FROM retained_versions WHERE owner = ?1 AND writing = 0
+                LIMIT ?3
+             )
+             SELECT known.revision FROM erasures LEFT JOIN known ON TRUE
+             WHERE owner = ?1 AND token = ?2
+               AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?1 AND writing = 1 AND expires > unixepoch())",
         )
-        .bind(&[self.owner.clone().into(), job.token.clone().into()])?
-        .first::<String>(Some("token")).await?;
-        if allowed.is_none() {
+        // JavaScript numbers reach D1 as REALs; SQLite accepts a whole REAL as a LIMIT.
+        .bind(&[self.owner.clone().into(), job.token.clone().into(), (f64::from(PAGE) + 1.0).into()])?
+        .all().await?.results::<KnownRevision>()?;
+        if known.is_empty() {
             return Ok(false);
         }
-        for object in &page.objects {
-            store.remove(&prefix, &object.key).await?;
+        if known.len() <= usize::from(PAGE) {
+            for revision in known.into_iter().filter_map(|row| row.revision) {
+                // Only immutable, canonical revision keys are safe to delete
+                // from this snapshot if another invocation releases the fence.
+                if let Ok(id) = Uuid::parse_str(&revision) {
+                    if id.to_string() == revision {
+                        store.remove(&prefix, &self.key(id)).await?;
+                    }
+                }
+            }
         }
-        // Only an empty prefix readback permits removing the write fence.
-        let readback = store.list(&prefix, None).await?;
-        if !readback.objects.is_empty() || readback.next_continuation_token.is_some() {
-            return Ok(false);
+        let page = store.list(&prefix, None).await?;
+        if !page.objects.is_empty() || page.next_continuation_token.is_some() {
+            // Recheck the fence after LIST before acting on discovered keys.
+            let allowed = self.db.prepare(
+                "SELECT token FROM erasures WHERE owner = ?1 AND token = ?2
+                 AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?1 AND writing = 1 AND expires > unixepoch())",
+            )
+            .bind(&[self.owner.clone().into(), job.token.clone().into()])?
+            .first::<String>(Some("token")).await?;
+            if allowed.is_none() {
+                return Ok(false);
+            }
+            for object in &page.objects {
+                store.remove(&prefix, &object.key).await?;
+            }
+            if page.next_continuation_token.is_some() {
+                return Ok(false);
+            }
+            let readback = store.list(&prefix, None).await?;
+            if !readback.objects.is_empty() || readback.next_continuation_token.is_some() {
+                return Ok(false);
+            }
         }
         let statements = [
             "DELETE FROM sheets WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",

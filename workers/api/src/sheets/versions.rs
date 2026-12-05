@@ -142,8 +142,16 @@ pub(super) async fn route(
             let Some(body) = workspace.fetch_body(env, body_revision).await? else {
                 return Response::error("That version is no longer available.", 404);
             };
+            let expected = head.revision;
             workspace
-                .save(env, Some(head), body, deadline, SaveKind::Restore)
+                .save(
+                    env,
+                    Some(head),
+                    Some(expected),
+                    body,
+                    deadline,
+                    SaveKind::Restore,
+                )
                 .await
         }
         _ => Response::error("Method not allowed.", 405),
