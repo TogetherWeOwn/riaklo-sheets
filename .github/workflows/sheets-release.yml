@@ -24,7 +24,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: deploy-sheets-${{ inputs.target }}
+  group: ${{ inputs.target == 'test' && format('deploy-ts-sheetsrelease{0}', github.run_id) || 'deploy-sheets-production' }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
             .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
           if [[ "$TARGET" == production ]]; then
             [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
-            [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|https://[^[:space:]]+)$ ]]
+            [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|t3-thread://v2/[0-9a-f-]{36}/[^[:space:]]+)$ ]]
             gh api "$repo/actions/runs/$STAGING_RUN" | jq -e --arg sha "$GITHUB_SHA" '
               .path == ".github/workflows/sheets-release.yml" and .event == "workflow_dispatch" and
               .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'

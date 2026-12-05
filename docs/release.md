@@ -6,7 +6,9 @@ The production environment accepts only the `main` branch. Its
 Privacy & Legal gates and the §2 step 8 reviewer approves the release.
 Set `SHEETS_CORE_PROD_LIVE` only after verifying `CORE-PROD`. The current
 editor and lifecycle flags remain off. The activation work must wire live
-core sign-in, storage and lifecycle before enabling member access.
+core sign-in, storage and lifecycle before enabling member access. Exercise
+the private API through the web service binding on staging before enabling
+the editor.
 
 1. Find the successful CI push run for the exact `main` SHA. Dispatch
    `Sheets release` on `main` with `target=test` and that `ci_run`. The
@@ -24,6 +26,9 @@ core sign-in, storage and lifecycle before enabling member access.
    thread link. The workflow compares the artifact digest, applies the D1
    migrations, deploys the private API, then attaches the web Custom Domain.
    It verifies the revision, public HTML, RUM markup and a visible error ID.
+   Keep the dispatch flag enabled for this approved release only. Return it
+   to `false` when the run finishes. The flag gates dispatch independently
+   of the deployed route.
 4. Watch health and errors for at least 30 minutes and through the first
    scheduled invocation. Verify the browser beacon and correlate a synthetic
    error ID and Ray ID with Workers Logs and Traces. Record the outcome.
@@ -41,15 +46,18 @@ core sign-in, storage and lifecycle before enabling member access.
 
 ## Rollback
 
-For a compatible schema, re-run the previous successful protected production
-release while its CI and staging artifacts are retained. The original run is
-pinned to its own main SHA and verified staging digest. Record both Worker
-version IDs before releasing. If the schema is incompatible, follow the
-approved D1 restore plan from the release thread before serving the previous
-version. Confirm the previous revision and support pages and watch the error
-rate. For a first release with no prior version, switch off
-`SHEETS_PRODUCTION_LIVE` and remove the web Custom Domain in Cloudflare to stop
-ingress. Confirm the host no longer reaches the Worker and keep D1 intact.
+Stop ingress by removing the web Custom Domain in Cloudflare and check the
+host can no longer reach the Worker. Switch off `SHEETS_PRODUCTION_LIVE` and
+keep D1 intact. For a first release, this is the rollback.
+
+For subsequent releases, record both prior Worker versions before deploying.
+If the schema is incompatible, follow the approved D1 restore plan before
+serving the previous version. For a compatible schema, re-run the previous
+protected production release with the dispatch flag enabled for the recovery.
+The original run is pinned to its own main SHA and staged digest. If either
+artifact has expired, revert the release change on `main`, stage the resulting
+green build, and dispatch the protected production workflow on that SHA. Confirm
+the expected revision and support pages and watch the error rate.
 
 If a test workflow is interrupted, wait for the run to end before using the
 staging credential to sweep its site. Use the site key from the run ID.

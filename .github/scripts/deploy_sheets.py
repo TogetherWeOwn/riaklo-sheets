@@ -87,8 +87,10 @@ def migrate_and_deploy(web, api, beacon_token):
 
 def smoke(origin, sha, beacon_token):
     for path, expected_status in (("/", 200), ("/support", 200), ("/release-proof-missing", 404)):
-        request = urllib.request.Request(origin + path, headers={"Accept": "text/html"})
-        for attempt in range(10):
+        request = urllib.request.Request(origin + path, headers={
+            "Accept": "text/html", "User-Agent": "Sheets-Release/1.0",
+        })
+        for attempt in range(30):
             try:
                 response = urllib.request.urlopen(request, timeout=10)
             except urllib.error.HTTPError as error:
@@ -98,8 +100,8 @@ def smoke(origin, sha, beacon_token):
                 headers = response.headers
                 if response.status == expected_status and headers.get("x-app-revision") == sha:
                     break
-            if attempt < 9:
-                time.sleep(3)
+            if attempt < 29:
+                time.sleep(5)
         else:
             raise RuntimeError(f"{path} did not return HTTP {expected_status} on the release revision")
         if not headers.get("content-type", "").startswith("text/html"):
