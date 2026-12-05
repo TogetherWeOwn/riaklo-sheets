@@ -10,6 +10,9 @@ const cookieName = '__Host-sheet-session';
 const marker = 'Private synthetic sheet';
 const grid = (text) => JSON.stringify({ rows: 1, columns: 1, cells: { A1: text } });
 const save = (text, revision = '') => new URLSearchParams({ body: grid(text), revision });
+const saveInline = (text, revision) => new URLSearchParams({
+  body: grid(text), revision, confirmation: 'inline'
+});
 const draftCsv = JSON.stringify([['Draft fixture']]);
 const uuid = '[a-f0-9-]{36}';
 
@@ -29,7 +32,9 @@ async function matrixClient(origin, fetchWorker, fixtures) {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'manual',
       headers: {
-        accept: 'text/html',
+        ...(body instanceof URLSearchParams && body.has('confirmation')
+          ? { accept: 'application/json', 'x-sveltekit-action': 'true' }
+          : { accept: 'text/html' }),
         ...(cookie && { cookie }),
         ...(body !== undefined && { origin }),
         // Public headers must never be treated as the authenticated subject.
@@ -302,7 +307,10 @@ if (remote) {
       const foreign = 'other';
       const target = legacyId;
       const formula = '=SUM(1,2)';
-      await call(edit, member, 303, save(formula, revision));
+      const beforeSave = storageRequests;
+      const confirmation = await call(edit, member, 200, saveInline(formula, revision));
+      assert.equal(JSON.parse(confirmation.text).type, 'success');
+      assert.equal(storageRequests, beforeSave + 1, 'Confirmation uses only the snapshot PUT');
       const json = `/export?format=json&sheet=${target}`;
       grants.owner.delete_after = Math.floor(Date.now() / 1000) + 60;
       const exported = await call(json, member, 200);

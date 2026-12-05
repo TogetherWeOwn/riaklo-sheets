@@ -43,18 +43,31 @@ async function reloadConfirmed(target, expectedRevision, expectedHash) {
   assert.equal(sha256(await snapshot(target)), expectedHash, 'Reloaded snapshot hash differs');
 }
 
-async function saveConfirmed(target, label) {
+async function saveConfirmed(target, label, reload = true) {
   const expectedHash = sha256(await snapshot(target));
   const previous = await revision(target);
+  const reads = [];
+  const watchRead = (request) => {
+    const url = new URL(request.url());
+    if (url.origin === origin && request.method() === 'GET'
+      && (request.isNavigationRequest() || url.pathname === '/__data.json')) reads.push(url.pathname);
+  };
   const start = performance.now();
-  await save(target, label);
-  const failure = target.getByRole('alert').filter({ hasText: /Save could not be confirmed|A newer revision exists/ });
-  await status(target).or(failure).first().waitFor();
-  if (await failure.isVisible()) throw new Error(await failure.innerText());
+  target.on('request', watchRead);
+  try {
+    await save(target, label);
+    const failure = target.getByRole('alert').filter({ hasText: /Save could not be confirmed|A newer revision exists/ });
+    await status(target).or(failure).first().waitFor();
+    if (await failure.isVisible()) throw new Error(await failure.innerText());
+    assert.deepEqual(reads, [], 'Save confirmation reloaded the page or its data');
+  } finally {
+    target.off('request', watchRead);
+  }
   const durationMs = performance.now() - start;
   const confirmedRevision = await revision(target);
   assert.ok(confirmedRevision && confirmedRevision !== previous, 'Save did not advance the revision');
-  await reloadConfirmed(target, confirmedRevision, expectedHash);
+  assert.equal(sha256(await snapshot(target)), expectedHash, 'Confirmation changed the draft');
+  if (reload) await reloadConfirmed(target, confirmedRevision, expectedHash);
   return { confirmedRevision, expectedHash, durationMs };
 }
 
@@ -130,7 +143,7 @@ try {
       await edit(page, key, formula);
       await assertCell(page, key, result);
     }
-    await saveConfirmed(page, 'Create sheet');
+    const created = await saveConfirmed(page, 'Create sheet', false);
     const readOnly = await browser.newContext({ javaScriptEnabled: false });
     try {
       await readOnly.addCookies(await context.cookies(origin));
@@ -149,7 +162,8 @@ try {
     const stale = await context.newPage();
     await stale.goto(origin);
     await status(stale).waitFor();
-    assert.equal(await revision(stale), await revision(page));
+    assert.equal(await revision(stale), created.confirmedRevision);
+    assert.equal(sha256(await snapshot(stale)), created.expectedHash);
     await page.getByLabel('Import CSV').setInputFiles({
       name: 'synthetic.csv', mimeType: 'text/csv',
       buffer: Buffer.from('3,5,=SUM(A1:B1),"Café, ""tea"""\r\n"two\nlines",,=B1,\r\n')
