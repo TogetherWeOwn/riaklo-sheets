@@ -168,6 +168,7 @@ impl Workspace {
              WHERE owner = ?1 AND token = ?2
                AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?1 AND writing = 1 AND expires > unixepoch())",
         )
+        // JavaScript numbers reach D1 as REALs; SQLite accepts a whole REAL as a LIMIT.
         .bind(&[self.owner.clone().into(), job.token.clone().into(), (f64::from(PAGE) + 1.0).into()])?
         .all().await?.results::<KnownRevision>()?;
         if known.is_empty() {

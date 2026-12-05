@@ -113,6 +113,9 @@ export function signOut(event: RequestEvent) {
 
 async function accountApi(event: RequestEvent, path: string, token: string) {
   const { issuer, binding } = coreService(event);
+  // undefined: the token was rejected. null: the check failed. The caller picks
+  // which one to report, so a request that is about to sign out never records a
+  // data failure for the other, unused check.
   let response: Response;
   try {
     response = await binding.fetch(issuer + path, {
@@ -121,13 +124,17 @@ async function accountApi(event: RequestEvent, path: string, token: string) {
       headers: { authorization: `Bearer ${token}`, 'x-request-id': event.locals.requestId }
     });
   } catch {
-    failRequest(event, 503, 'Could not verify sheet access. Try again.');
+    return null;
   }
-  if (response.status === 401) return undefined;
-  if (!response.ok) failRequest(event, 503, 'Could not verify sheet access. Try again.');
-  return await response.json().catch(() => {
-    failRequest(event, 503, 'Could not verify sheet access. Try again.');
-  }) as unknown;
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  return await response.json().catch(() => null) as unknown;
 }
 
 function appList(value: unknown): value is string[] {
@@ -150,12 +157,11 @@ export async function sheetMember(event: RequestEvent) {
 }
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
-  const [accountResult, billingResult] = await Promise.allSettled([
+  const [accountValue, billingValue] = await Promise.all([
     accountApi(event, '/api/v1/account-session', token),
     accountApi(event, '/billing/v1/entitlements', token)
   ]);
-  if (accountResult.status === 'rejected') throw accountResult.reason;
-  const account = accountResult.value as {
+  const account = accountValue as {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null | undefined;
   if (account === undefined) {
@@ -169,8 +175,7 @@ async function loadMember(event: RequestEvent, subject: string, token: string) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  if (billingResult.status === 'rejected') throw billingResult.reason;
-  const entitlements = billingResult.value as {
+  const entitlements = billingValue as {
     account_id?: unknown; apps?: unknown; export_apps?: unknown;
   } | null | undefined;
   if (entitlements === undefined) {
