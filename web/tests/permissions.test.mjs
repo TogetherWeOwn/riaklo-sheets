@@ -343,6 +343,7 @@ if (remote) {
       await migrate('0003_data_lifecycle.sql');
       await migrate('0004_admissions.sql');
       await migrate('0005_revision_compaction.sql');
+      await migrate('0006_revision_bodies.sql');
       const apiWorker = await mf.getWorker('api');
       const admission = async (subject, method = 'GET') => {
         const response = await apiWorker.fetch('https://sheets.internal/admission', {

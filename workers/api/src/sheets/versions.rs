@@ -1,5 +1,5 @@
 use super::lifecycle::{AUTH_CLOCK_SKEW, AUTH_SECONDS};
-use super::{storage, Head, Workspace};
+use super::{Head, SaveKind, Workspace};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use worker::*;
@@ -128,33 +128,23 @@ pub(super) async fn route(
                 return Response::error("Select a saved version.", 400);
             };
             let available = workspace.db.prepare(
-                "SELECT revision FROM retained_versions
-                 WHERE owner = ?1 AND revision = ?2 AND saved_at IS NOT NULL AND writing = 0 AND compact_after IS NULL
+                "SELECT COALESCE(b.body_revision, v.revision) AS body_revision FROM retained_versions v
+                 LEFT JOIN revision_bodies b ON b.owner = v.owner AND b.revision = v.revision
+                 WHERE v.owner = ?1 AND v.revision = ?2 AND v.saved_at IS NOT NULL
+                   AND v.writing = 0 AND v.compact_after IS NULL
                    AND EXISTS (SELECT 1 FROM sheets WHERE owner = ?1 AND id = ?3)
                    AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)",
             ).bind(&[workspace.owner.clone().into(), revision.to_string().into(), head.id.to_string().into()])?
-                .first::<String>(Some("revision")).await?;
-            if available.is_none() {
+                .first::<Uuid>(Some("body_revision")).await?;
+            let Some(body_revision) = available else {
                 return Response::error("That version is no longer available.", 404);
-            }
-            let body = match storage(env)?
-                .get(
-                    &env.var("KOFRA_BUCKET")?.to_string(),
-                    &workspace.key(revision),
-                )
-                .await
-            {
-                Ok(object) => object.body,
-                Err(kofra_s3::Error::Service { status, code, .. })
-                    if status.as_u16() == 404 && code.as_deref() == Some("NoSuchKey") =>
-                {
-                    return Response::error("That version is no longer available.", 404);
-                }
-                Err(_) => return Err("Saved version unavailable".into()),
             };
-            // Restore by copying into a fresh revision. A superseded key can
-            // never become the head again, even if a cleanup is in flight.
-            workspace.save(env, Some(head), body, deadline).await
+            let Some(body) = workspace.fetch_body(env, body_revision).await? else {
+                return Response::error("That version is no longer available.", 404);
+            };
+            workspace
+                .save(env, Some(head), body, deadline, SaveKind::Restore)
+                .await
         }
         _ => Response::error("Method not allowed.", 405),
     }

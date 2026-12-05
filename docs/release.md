@@ -65,3 +65,5 @@ staging credential to sweep its site. Use the site key from the run ID.
 ```sh
 python3 .github/scripts/test_site_sweep.py --project riaklo --key-prefix sheets --only sheetsrelease<RUN_ID> --idle-hours 0 --max-hours 0 --apply
 ```
+
+Keep `REVISION_BYTES_ENABLED=false` in the checked-in profiles. Apply the additive revision body migration before deploying the Worker. If a later rollout enables optimized writes, retain this release or a later reader-capable API for rollback. Turning the flag off restores raw writes while preserving reads of compressed and shared revisions. Historical raw bodies remain readable.
