@@ -22,6 +22,15 @@ test('reports invalid, circular and nonfinite expressions without executing text
     ['#CYCLE!', '#CYCLE!', '#CYCLE!', '#REF!', '#FORMULA!', '#DIV/0!', '#NUM!']);
 });
 
+test('resolves repeated dependencies once and counts each argument in aggregates', () => {
+  const values = evaluate({ ...emptySheet(), cells: {
+    A1: ' 2 ', A2: '=A1', A3: '=SUM(A2:A1,A2,3)',
+    A4: '=COUNT(A2,A2,B1)', A5: '=B1', A6: '=SUM(B2,B3)', B2: '=Z99', B3: '=NOPE()'
+  } });
+  assert.deepEqual(['A3', 'A4', 'A5', 'A6'].map((key) => cellText(values.get(key))),
+    ['9', '2', '', '#REF!']);
+});
+
 test('bounds stored dimensions and validates cell addresses and types', () => {
   assert.deepEqual(parseSheet(JSON.stringify(emptySheet())), emptySheet());
   for (const cells of [{ A0: '1' }, { I1: '1' }, { A13: '1' }, { A1: 1 }, { A1: 'x'.repeat(4097) }, ['1']]) {

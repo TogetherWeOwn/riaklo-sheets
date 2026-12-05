@@ -88,17 +88,21 @@ function formula(source: string, sheet: Sheet, budget: number): Formula | CellEr
 }
 
 function compute(parsed: Formula, values: Map<string, Value>): Value {
-  const arguments_ = parsed.arguments.map((arg) => typeof arg === 'number' ? arg : values.get(arg) ?? '');
-  const invalid = arguments_.find((value) => typeof value === 'object');
-  if (invalid !== undefined) return invalid;
-  if (!parsed.operation) return arguments_[0];
-  const numbers = arguments_.flatMap((value) => {
-    if (typeof value === 'number') return [value];
-    if (typeof value === 'string' && numeric.test(value.trim()) && Number.isFinite(Number(value))) {
-      return [Number(value)];
+  if (!parsed.operation) {
+    const arg = parsed.arguments[0];
+    return typeof arg === 'number' ? arg : values.get(arg) ?? '';
+  }
+  const numbers: number[] = [];
+  for (const arg of parsed.arguments) {
+    const value = typeof arg === 'number' ? arg : values.get(arg);
+    if (typeof value === 'object') return value;
+    if (typeof value === 'number') {
+      numbers.push(value);
+    } else if (value !== undefined && numeric.test(value.trim())) {
+      const number = Number(value);
+      if (Number.isFinite(number)) numbers.push(number);
     }
-    return [];
-  });
+  }
   const sum = () => numbers.reduce((total, value) => total + value, 0);
   let result: number;
   switch (parsed.operation) {
@@ -138,15 +142,18 @@ export function evaluate(sheet: Sheet) {
   const pending = new Map<string, number>();
   const ready: string[] = [];
   for (const [key, parsed] of formulas) {
-    const dependencies = new Set(parsed.arguments.filter((arg): arg is string =>
-      typeof arg === 'string' && formulas.has(arg)));
-    pending.set(key, dependencies.size);
-    if (!dependencies.size) ready.push(key);
-    for (const dependency of dependencies) {
-      const followers = dependents.get(dependency) ?? [];
-      followers.push(key);
-      dependents.set(dependency, followers);
+    let dependencies: Set<string> | undefined;
+    for (const arg of parsed.arguments) {
+      if (typeof arg !== 'string' || !formulas.has(arg)) continue;
+      dependencies ??= new Set();
+      if (dependencies.has(arg)) continue;
+      dependencies.add(arg);
+      const followers = dependents.get(arg);
+      if (followers) followers.push(key);
+      else dependents.set(arg, [key]);
     }
+    if (dependencies) pending.set(key, dependencies.size);
+    else ready.push(key);
   }
   for (const key of ready) {
     values.set(key, compute(formulas.get(key)!, values));
