@@ -68,8 +68,8 @@
     const retry = sameSheet && pending.revision === (saved?.revision ?? '');
     saveRequestError = {
       retry,
-      message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
-        : 'A newer revision exists. Copy your draft, then reopen the saved sheet and retry.'
+      message: retry ? 'Your previous save was interrupted. Retry.'
+        : 'A newer revision exists. Copy your draft, reopen and retry.'
     };
   });
 
@@ -90,8 +90,8 @@
           saveRequestError = {
             requestId,
             retry,
-            message: retry ? 'The save could not be confirmed. Try again or reopen the saved sheet.'
-              : result.error?.message ?? 'The save request was rejected.'
+            message: retry ? 'The save could not be confirmed. Retry.'
+              : result.error?.message ?? 'Request rejected.'
           };
           if (!retry) forgetPendingSave();
           return;
