@@ -1,7 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { onMount, tick, untrack } from 'svelte';
-  import { exportRows, maxCsvBytes, sheetFromRows } from './csv';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
     maxSheetBytes, type Sheet
@@ -35,7 +34,7 @@
   const readonly = $derived(busy || !canEdit);
   const target = $derived(saved ? `sheet=${saved.id}` : '');
   const sheetQuery = $derived(target ? '?' + target : '');
-  const rowsPerPage = 100;
+  const rowsPerPage = 25;
   let page = $state(0);
   const pageCount = $derived(Math.ceil(sheet.rows / rowsPerPage));
   const firstRow = $derived(page * rowsPerPage);
@@ -167,15 +166,17 @@
 
   async function replaceFromCsv() {
     if (!file || readonly) return;
-    if (file.size > maxCsvBytes) {
-      csvError = { message: 'Choose a CSV file up to 1 MiB.', requestId };
-      return;
-    }
+    const selectedFile = file;
     converting = 'import';
     csvError = undefined;
     gridStatus = 'Importing CSV…';
     try {
-      const response = await convert('import', file);
+      const { maxCsvBytes, sheetFromRows } = await import('./csv');
+      if (selectedFile.size > maxCsvBytes) {
+        csvError = { message: 'Choose a CSV file up to 1 MiB.', requestId };
+        return;
+      }
+      const response = await convert('import', selectedFile);
       if (response) {
         sheet = sheetFromRows(await response.json());
         showRows(0);
@@ -195,6 +196,7 @@
     csvError = undefined;
     gridStatus = 'Preparing CSV…';
     try {
+      const { exportRows } = await import('./csv');
       const response = await convert('export', JSON.stringify(exportRows(sheet)));
       if (response) {
         const url = URL.createObjectURL(await response.blob());
