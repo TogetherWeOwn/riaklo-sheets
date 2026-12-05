@@ -8,6 +8,7 @@ export interface WorkerEnv {
   CORE_ISSUER?: string;
   CORE_CLIENT_ID?: string;
   CORE_AUTH?: Fetcher;
+  SIGNIN_RATE_LIMIT?: RateLimit;
   SHEETS_COOKIE_KEY?: string;
   CF_WEB_ANALYTICS_TOKEN?: string;
   SUPPORT_INTAKE_ENABLED?: string;

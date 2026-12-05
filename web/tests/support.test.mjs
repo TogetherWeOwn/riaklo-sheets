@@ -14,7 +14,43 @@ function requestId(response) {
   return id;
 }
 
-function checkRum(html) {
+function checkSecurity(response, { html = false, referrer = html ? 'strict-origin' : 'same-origin' } = {}) {
+  for (const [name, value] of [
+    ['strict-transport-security', 'max-age=31536000'],
+    ['x-frame-options', 'DENY'],
+    ['x-content-type-options', 'nosniff'],
+    ['permissions-policy', 'camera=(), geolocation=(), microphone=()'],
+    ['referrer-policy', referrer]
+  ]) {
+    assert.equal(response.headers.get(name), value, name);
+  }
+  const csp = response.headers.get('content-security-policy') ?? '';
+  if (!html) {
+    assert.equal(csp, "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'");
+    return;
+  }
+  const directives = new Map(csp.split(';').map(directive => {
+    const [name, ...sources] = directive.trim().split(/\s+/);
+    return [name, sources];
+  }));
+  for (const name of ['default-src', 'base-uri', 'object-src', 'frame-ancestors']) {
+    assert.deepEqual(directives.get(name), ["'none'"], name);
+  }
+  assert.deepEqual(directives.get('connect-src'), ["'self'", 'https://cloudflareinsights.com']);
+  const scripts = directives.get('script-src') ?? [];
+  const nonce = scripts[0]?.match(/^'nonce-([A-Za-z0-9+/_=-]+)'$/)?.[1];
+  assert.ok(nonce);
+  assert.ok(scripts.includes("'strict-dynamic'"));
+  assert.ok(!scripts.includes("'unsafe-inline'"));
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  return nonce;
+}
+
+function checkRum(response, html) {
+  const nonce = checkSecurity(response, { html: true });
+  const scripts = [...html.matchAll(/<script\b[^>]*>/g)];
+  assert.ok(scripts.length > 0);
+  for (const [script] of scripts) assert.ok(script.includes(`nonce="${nonce}"`), 'HTML scripts share the CSP nonce');
   assert.equal(html.split('https://static.cloudflareinsights.com/beacon.min.js').length, 2);
   assert.match(html, new RegExp(`data-cf-beacon='{"token":"${token}"}'`));
 }
@@ -28,7 +64,13 @@ async function startWorker(t, path, bindings) {
   assert.equal(config.observability.logs.invocation_logs, false);
   assert.equal(config.vars.SHEETS_TEST_ENABLED, 'false');
   assert.equal(config.workers_dev, false);
-  if (path === 'wrangler.toml') assert.equal(config.vars.SUPPORT_INTAKE_ENABLED, 'false');
+  if (path === 'wrangler.toml') {
+    assert.equal(config.vars.SUPPORT_INTAKE_ENABLED, 'false');
+    for (const profile of [config, unstable_readConfig({ config: path, env: 'production' })]) {
+      const limiter = profile.ratelimits.find(binding => binding.name === 'SIGNIN_RATE_LIMIT');
+      assert.deepEqual({ ...limiter?.simple }, { limit: 20, period: 60 });
+    }
+  }
   assert.deepEqual(config.routes, []);
 
   // The Rust bundle is built before this smoke runs.
@@ -58,7 +100,7 @@ test('public help and web errors include the expected references and RUM', { tim
     const response = await get(path);
     assert.equal(response.status, 200, path);
     const html = await response.text();
-    checkRum(html);
+    checkRum(response, html);
     const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? '';
     for (const link of supportLinks) assert.ok(footer.includes(`href="${link}"`), path);
     if (path === '/') assert.ok(html.includes(`<code>${requestId(response)}</code>`));
@@ -73,7 +115,7 @@ test('public help and web errors include the expected references and RUM', { tim
     assert.equal(response.status, status, path);
     const id = requestId(response);
     const html = await response.text();
-    checkRum(html);
+    checkRum(response, html);
     assert.ok(html.includes(`>${id}</code>`), path);
     assert.ok(html.includes(`href="${reportLink}"`), path);
     assert.ok(html.includes('href="/support"'), path);
@@ -82,28 +124,31 @@ test('public help and web errors include the expected references and RUM', { tim
     });
     assert.equal(legacy.status, 303);
     assert.equal(legacy.headers.get('location'), reportLink + '#');
-    assert.equal(legacy.headers.get('referrer-policy'), 'no-referrer');
+    checkSecurity(legacy, { referrer: 'no-referrer' });
     assert.equal(await legacy.text(), '');
     const report = await get(reportLink);
     assert.equal(report.status, 200);
     const reportHtml = await report.text();
-    checkRum(reportHtml);
+    checkRum(report, reportHtml);
     assert.ok(!reportHtml.includes(id) && !reportHtml.includes('private-title'), path);
     assert.ok(reportHtml.includes('Reports are currently closed.'));
   }
 
   const json = await get('/export', 'application/json');
   assert.equal(json.status, 404);
+  checkSecurity(json);
   assert.equal((await json.json()).requestId, requestId(json));
 
   const plain = await get('/export', 'text/plain', { method: 'OPTIONS' });
   assert.equal(plain.status, 405);
+  checkSecurity(plain);
   assert.match(await plain.text(), new RegExp(`Request ID ${requestId(plain)}`));
 
   const form = await get('/support/report', 'application/json', {
     method: 'POST', headers: { origin: origin.origin }
   });
   assert.equal(form.status, 405);
+  checkSecurity(form);
   assert.equal((await form.json()).error.requestId, requestId(form));
 });
 
@@ -125,7 +170,7 @@ test('support URLs discard queries before rendering', { timeout: 30_000 }, async
     const response = await worker.fetch(new URL(path + query, origin), { method, redirect: 'manual' });
     assert.equal(response.status, 303, path);
     assert.equal(response.headers.get('location'), path + '#', path);
-    assert.equal(response.headers.get('referrer-policy'), 'no-referrer', path);
+    checkSecurity(response, { referrer: 'no-referrer' });
     assert.equal(response.headers.get('cache-control'), 'no-store', path);
     assert.notEqual(requestId(response), diagnosticId, path);
     assert.equal(await response.text(), '', path);
@@ -157,11 +202,13 @@ test('private API errors preserve the web request ID or generate one', { timeout
   const knownId = 'c0ffee00-c0ff-4000-8000-000000000001';
   const propagated = await worker.fetch(url, { headers: { 'x-request-id': knownId } });
   assert.equal(propagated.status, 404);
+  checkSecurity(propagated);
   assert.equal(requestId(propagated), knownId);
   assert.match(await propagated.text(), new RegExp(`Request ID ${knownId}`));
 
   const generated = await worker.fetch(url, { headers: { 'x-request-id': 'invalid' } });
   assert.equal(generated.status, 404);
+  checkSecurity(generated);
   assert.notEqual(requestId(generated), knownId);
   assert.match(await generated.text(), new RegExp(`Request ID ${requestId(generated)}`));
 });
