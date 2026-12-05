@@ -28,6 +28,8 @@ export const load: PageServerLoad = async (event) => {
   }
   return {
     enabled: true, requestId, signedIn: !!member,
+    canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
+    deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit: member?.canEdit ?? false,
     canExport: member?.canExport ?? false,
     saved: member ? await readSheet(event, member.subject) : null
@@ -35,7 +37,30 @@ export const load: PageServerLoad = async (event) => {
 };
 
 export const actions: Actions = {
+  delete: async (event) => {
+    const checkedAt = Math.floor(Date.now() / 1000);
+    if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
+    if (event.request.headers.get('origin') !== event.url.origin) {
+      failRequest(event, 403, 'Delete from the editor on this site.');
+    }
+    const member = await sheetMember(event);
+    if (!member) failRequest(event, 401, 'Sign in before deleting.');
+    if (event.locals.env.DATA_LIFECYCLE_ENABLED !== 'true') failRequest(event, 404, 'Deletion is unavailable.');
+    if (!member.canEdit) failRequest(event, 403, 'You cannot delete this sheet.');
+    const form = await readEditorForm(event);
+    const revision = form.get('revision');
+    if (!revision || !sheetUuid.test(revision) || form.get('confirm') !== 'yes') {
+      failRequest(event, 400, 'Confirm permanent deletion of the saved sheet.');
+    }
+    const response = await sheetRequest(event, sheetHeaders(event, member.subject), { remove: revision, checkedAt });
+    if (response.status === 403) failRequest(event, 403, 'Saved sheet unavailable.');
+    if (response.status === 409) failRequest(event, 409, 'Reopen the saved sheet before deleting.');
+    if (response.status === 202) redirect(303, '/?deletion=requested');
+    if (response.status !== 204) failRequest(event, 503, 'Deletion could not be confirmed. Reopen the editor to check.');
+    redirect(303, '/?deletion=complete');
+  },
   save: async (event) => {
+    const checkedAt = Math.floor(Date.now() / 1000);
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await sheetMember(event);
     const form = await readEditorForm(event);
@@ -56,7 +81,7 @@ export const actions: Actions = {
     }
     let response: Response;
     try {
-      response = await sheetRequest(event, headers, { body: JSON.stringify(sheet), revision });
+      response = await sheetRequest(event, headers, { body: JSON.stringify(sheet), revision, checkedAt });
     } catch {
       return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved sheet.' });
     }

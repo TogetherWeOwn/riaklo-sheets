@@ -2,6 +2,7 @@ import { error, type RequestEvent } from '@sveltejs/kit';
 
 export interface WorkerEnv {
   APP_NAME?: string;
+  DATA_LIFECYCLE_ENABLED?: string;
   SHEETS_TEST_ENABLED?: string;
   SHEETS_ORIGIN?: string;
   CORE_ISSUER?: string;

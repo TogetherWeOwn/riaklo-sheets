@@ -18,12 +18,16 @@ export function sheetHeaders(event: RequestEvent, subject: string) {
   return headers;
 }
 
-export async function sheetRequest(event: RequestEvent, headers: Headers, save?: { body: string; revision: string }) {
+export async function sheetRequest(event: RequestEvent, headers: Headers, write?: { body: string; revision: string; checkedAt: number } | { remove: string; checkedAt: number }) {
   const binding = event.locals.env.SHEETS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
-  if (save?.revision) headers.set('if-match', save.revision);
+  const save = write && 'body' in write ? write : undefined;
+  const remove = write && 'remove' in write ? write.remove : undefined;
+  if (write) headers.set('x-write-checked-at', String(write.checkedAt));
+  const revision = remove ?? save?.revision;
+  if (revision) headers.set('if-match', revision);
   return binding.fetch('https://sheets.internal/sheet', {
-    headers, method: save ? 'PUT' : 'GET', body: save?.body
+    headers, method: remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
 }
 

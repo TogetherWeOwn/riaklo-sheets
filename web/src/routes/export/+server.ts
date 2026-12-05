@@ -19,6 +19,17 @@ export const GET: RequestHandler = async (event) => {
   const subject = await csvSubject(event, 'saved');
   const saved = await readSheet(event, subject);
   if (!saved) failRequest(event, 404, 'Save a sheet before exporting.');
+  const format = event.url.searchParams.get('format') ?? 'csv';
+  if (format === 'json') {
+    return new Response(JSON.stringify(saved.sheet), {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': 'attachment; filename="sheet.json"',
+        'cache-control': 'no-store'
+      }
+    });
+  }
+  if (format !== 'csv') failRequest(event, 400, 'Choose CSV or JSON for export.');
   return download(event, subject, JSON.stringify(exportRows(saved.sheet, true)));
 };
 

@@ -120,7 +120,7 @@ if (remote) {
     await permissionMatrix(await matrixClient(remote, fetch, fixtures));
   });
 } else {
-  test('permission matrix on built Workers with D1 and synthetic services', async () => {
+  test('permission matrix on built Workers with D1 and synthetic services', { timeout: 30_000 }, async () => {
     const { convertV4MiniflareOptions, Miniflare, Response } = await import('miniflare');
     const origin = `https://ts-riaklo-${lane}-web.example.workers.dev`;
     const issuer = `https://ts-riaklo-${lane}-core.example.workers.dev`;
@@ -137,6 +137,10 @@ if (remote) {
     };
     let storageRequests = 0;
     let billingDown = false;
+    const closures = [];
+    let failDeletes = false;
+    let failAck = false;
+    let beforePut;
     const mf = new Miniflare(convertV4MiniflareOptions({
       workers: [
         {
@@ -149,7 +153,7 @@ if (remote) {
           compatibilityDate: '2026-12-04',
           compatibilityFlags: ['enable_ctx_exports'],
           bindings: {
-            SHEETS_TEST_ENABLED: 'true', SHEETS_ORIGIN: origin, CORE_ISSUER: issuer,
+            DATA_LIFECYCLE_ENABLED: 'true', SHEETS_TEST_ENABLED: 'true', SHEETS_ORIGIN: origin, CORE_ISSUER: issuer,
             CORE_CLIENT_ID: 'matrix', SHEETS_COOKIE_KEY: key
           },
           serviceBindings: {
@@ -181,18 +185,52 @@ if (remote) {
           ],
           compatibilityDate: '2026-12-04',
           bindings: {
+            DATA_LIFECYCLE_ENABLED: 'true', ACCOUNT_CLOSURE_CONSUMER_KEY: 'fixture-consumer',
             SHEETS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: lane,
             KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
             KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-key'
           },
           d1Databases: { SHEETS_DB: 'sheet-permission-matrix' },
+          serviceBindings: {
+            CORE_CLOSURES: async request => {
+              assert.equal(request.headers.get('authorization'), 'Bearer fixture-consumer');
+              const path = new URL(request.url).pathname;
+              if (request.method === 'GET') {
+                assert.equal(path, '/api/account-closures');
+                return Response.json({ closures });
+              }
+              assert.equal(path, '/api/account-closures/ack');
+              if (failAck) return new Response(null, { status: 503 });
+              const id = new URLSearchParams(await request.text()).get('id');
+              assert.equal(closures[0]?.id, id);
+              closures.shift();
+              return new Response(null, { status: 204 });
+            }
+          },
           outboundService: async request => {
             const url = new URL(request.url);
             assert.equal(url.origin, storageOrigin);
             storageRequests++;
             if (request.method === 'PUT') {
+              await beforePut?.();
               snapshots.set(url.pathname, await request.text());
               return new Response(null, { status: 200 });
+            }
+            if (request.method === 'DELETE') {
+              if (failDeletes) return new Response(null, { status: 503 });
+              snapshots.delete(url.pathname);
+              return new Response(null, { status: 204 });
+            }
+            if (url.searchParams.get('list-type') === '2') {
+              const prefix = '/fixture/' + url.searchParams.get('prefix');
+              const limit = Number(url.searchParams.get('max-keys'));
+              const after = url.searchParams.get('continuation-token') ?? '';
+              const keys = [...snapshots.keys()].filter(key => key.startsWith(prefix) && key > after).sort();
+              const values = keys.slice(0, limit);
+              const truncated = values.length < keys.length;
+              const next = truncated ? `<NextContinuationToken>${values.at(-1)}</NextContinuationToken>` : '';
+              const contents = values.map(value => `<Contents><Key>${value.slice('/fixture/'.length)}</Key><LastModified>2020-01-01T00:00:00Z</LastModified><ETag>fixture</ETag><Size>1</Size></Contents>`).join('');
+              return new Response(`<ListBucketResult><IsTruncated>${truncated}</IsTruncated>${next}${contents}</ListBucketResult>`);
             }
             assert.equal(request.method, 'GET');
             return snapshots.has(url.pathname)
@@ -207,7 +245,8 @@ if (remote) {
       const db = await mf.getD1Database('SHEETS_DB', 'api');
       async function migrate(name) {
         const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-        await db.batch(sql.replace(/^--.*$/gm, '').split(';').filter(part => part.trim()).map(part => db.prepare(part)));
+        const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|DROP|ALTER|$))/i);
+        await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
       }
       await migrate('0001_sheets.sql');
       const legacyId = randomUUID();
@@ -215,6 +254,7 @@ if (remote) {
       await db.prepare('INSERT INTO sheets (owner, revision) VALUES (?, ?)').bind(ownerKey, legacyId).run();
       snapshots.set(`/fixture/lanes/${lane}/sheets/${ownerKey}/${legacyId}`, grid('Legacy fixture'));
       await migrate('0002_sheet_ids.sql');
+      await migrate('0003_data_lifecycle.sql');
 
       const tokens = { owner: 'owner', other: 'other', unentitled: 'unentitled', revoked: 'revoked', mismatched: 'other' };
       const call = await matrixClient(origin, mf.dispatchFetch.bind(mf), { key, tokens });
@@ -257,6 +297,115 @@ if (remote) {
       await call(upload, 'owner', 403, 'Imported');
       await call(edit, 'owner', 403, save('Closing account edit', revision));
       assert.equal((await call(csv, 'owner', 200)).text.trimEnd(), marker + ' edited');
+      delete grants.owner.delete_after;
+      const member = 'owner';
+      const foreign = 'other';
+      const target = legacyId;
+      const formula = '=SUM(1,2)';
+      await call(edit, member, 303, save(formula, revision));
+      const json = `/export?format=json&sheet=${target}`;
+      grants.owner.delete_after = Math.floor(Date.now() / 1000) + 60;
+      const exported = await call(json, member, 200);
+      assert.equal(exported.response.headers.get('content-disposition'), 'attachment; filename="sheet.json"');
+      assert.equal(JSON.parse(exported.text).cells.A1, formula);
+      assert.equal((await call(csv, member, 200)).text.trimEnd(), '3');
+      delete grants.owner.delete_after;
+      await call(json, foreign, 403);
+      await call(json, null, 401);
+      const currentRevision = (await db.prepare('SELECT revision FROM sheets WHERE owner = ?').bind(ownerKey).first()).revision;
+
+      const prefix = `/fixture/lanes/${lane}/sheets/${ownerKey}/`;
+      const controlOwner = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+      const controlRevision = await db.prepare('SELECT revision FROM sheets WHERE owner = ?').bind(controlOwner).first('revision');
+      const controlKey = `/fixture/lanes/${lane}/sheets/${controlOwner}/${controlRevision}`;
+      const controlBody = snapshots.get(controlKey);
+      assert.ok(controlBody, 'The control member has a saved object');
+      const countObjects = () => [...snapshots.keys()].filter(key => key.startsWith(prefix)).length;
+      const verifyEmpty = async () => {
+        assert.equal(countObjects(), 0);
+        assert.equal(snapshots.get(controlKey), controlBody, 'Keep the control member’s saved object');
+        for (const table of ['sheets', 'retained_versions', 'erasures']) {
+          assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
+        }
+      };
+      const apiWorker = await mf.getWorker('api');
+      const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
+      const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
+      assert.ok(tracked);
+      snapshots.set(`/fixture/lanes/${lane}/sheets/!malformed`, 'Malformed fixture key');
+      const orphan = prefix + randomUUID();
+      snapshots.set(orphan, 'Legacy unpublished fixture');
+      await db.prepare('UPDATE retained_versions SET expires = 1 WHERE owner = ? AND revision = ?').bind(ownerKey, tracked).run();
+      await tick();
+      assert.ok(!snapshots.has(prefix + tracked), 'Expired superseded revision is gone');
+      assert.ok(!snapshots.has(orphan), 'Legacy orphan is gone');
+      assert.ok(snapshots.has(prefix + currentRevision), 'Keep the current revision regardless of age');
+
+      const beforeFailure = countObjects();
+      await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON sheets BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+      await call(edit, member, 503, save('Failed publish', currentRevision));
+      await db.prepare('DROP TRIGGER fixture_abort').run();
+      assert.equal(countObjects(), beforeFailure + 1, 'The failed save left an object after PUT');
+      const remove = `/?/delete&sheet=${target}`;
+      const confirm = new URLSearchParams({ revision: currentRevision, confirm: 'yes' });
+      await call(remove, foreign, 403, confirm);
+      assert.equal(countObjects(), beforeFailure + 1, 'Cross-member deletion cannot touch the prefix');
+      // Exceed the first LIST page and interrupt deletion before the first DELETE.
+      for (let i = 0; i < 21; i++) snapshots.set(prefix + randomUUID(), 'Unpublished fixture');
+      failDeletes = true;
+      await call(remove, member, 503, confirm);
+      failDeletes = false;
+      await tick();
+      await tick();
+      await verifyEmpty();
+      assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM sheets').first('count'), 1);
+
+      await call('/?/save', member, 303, save('Delete synchronously'));
+      const recreated = await db.prepare('SELECT id, revision FROM sheets WHERE owner = ?').bind(ownerKey).first();
+      const deleted = await call(`/?/delete&sheet=${recreated.id}`, member, 303, new URLSearchParams({ revision: recreated.revision, confirm: 'yes' }));
+      assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+      await verifyEmpty();
+
+      await call('/?/save', member, 303, save('Delete with in-flight save'));
+      const active = await db.prepare('SELECT id, revision FROM sheets WHERE owner = ?').bind(ownerKey).first();
+      const started = Promise.withResolvers();
+      const finishPut = Promise.withResolvers();
+      beforePut = async () => {
+        started.resolve();
+        await finishPut.promise;
+      };
+      const saving = call(`/?/save&sheet=${active.id}`, member, 403, save('In-flight save', active.revision));
+      await Promise.race([started.promise, saving.then(() => assert.fail('Save never reached Kofra PUT'))]);
+      try {
+        const requested = await call(`/?/delete&sheet=${active.id}`, member, 303, new URLSearchParams({ revision: active.revision, confirm: 'yes' }));
+        assert.equal(requested.response.headers.get('location'), '/?deletion=requested');
+        assert.equal(countObjects(), 1, 'Delete must wait for the pending PUT');
+      } finally {
+        beforePut = undefined;
+        finishPut.resolve();
+        await saving;
+      }
+      await tick();
+      await verifyEmpty();
+
+      await call('/?/save', member, 303, save('New closure data'));
+      snapshots.set(prefix + randomUUID(), 'Interrupted before the metadata update');
+      delete grants.owner;
+      const closure = { id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) };
+      closures.push(closure);
+      await tick();
+      assert.equal(closures.length, 1, 'Keep the delivery during the write grace period');
+      assert.ok(countObjects() > 0, 'Keep stored objects during the write grace period');
+      closure.closed_at -= 300;
+      failAck = true;
+      await tick();
+      await verifyEmpty();
+      assert.equal(closures.length, 1, 'Failed ACK leaves the delivery available');
+      failAck = false;
+      await tick();
+      await verifyEmpty();
+      assert.equal(closures.length, 0, 'Delivery is acknowledged only after deletion');
+      await call(json, member, 401);
     } finally {
       await mf.dispose();
     }
