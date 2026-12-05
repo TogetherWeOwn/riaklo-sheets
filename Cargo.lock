@@ -840,6 +840,7 @@ dependencies = [
  "sheet-formulas",
  "suite-core",
  "uuid",
+ "wasm-bindgen",
  "worker",
 ]
 

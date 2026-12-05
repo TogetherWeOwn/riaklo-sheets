@@ -119,6 +119,8 @@ jobs:
         with:
           name: api-worker
           path: workers/api/build/
+      - name: Check API failure logs carry request IDs and fixed causes
+        run: node --test tests/api-errors.test.mjs
       - run: node --test tests/support.test.mjs
       - name: Exercise sheet permissions with D1 and synthetic services
         run: SHEETS_WEB_BUNDLE="$RUNNER_TEMP/sheets-web-worker" node --test tests/permissions.test.mjs
