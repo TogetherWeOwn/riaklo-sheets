@@ -43,6 +43,14 @@ const MARK: &str = "WITH ranked AS (
         ORDER BY version_row LIMIT ?3
     )";
 
+// The retained_versions_history partial index returns rows in rowid order, so
+// the first page stops after 100 rows instead of sorting the member's history.
+const HISTORY: &str = "SELECT revision, saved_at FROM retained_versions
+    WHERE owner = ?1 AND saved_at IS NOT NULL AND writing = 0 AND compact_after IS NULL
+      AND EXISTS (SELECT 1 FROM sheets WHERE owner = ?1 AND id = ?2)
+      AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)
+    ORDER BY rowid DESC LIMIT 100";
+
 #[derive(Deserialize, Serialize)]
 struct Version {
     revision: Uuid,
@@ -94,13 +102,7 @@ pub(super) async fn route(
         Method::Get => {
             let versions = workspace
                 .db
-                .prepare(
-                    "SELECT revision, saved_at FROM retained_versions
-                 WHERE owner = ?1 AND saved_at IS NOT NULL AND writing = 0 AND compact_after IS NULL
-                   AND EXISTS (SELECT 1 FROM sheets WHERE owner = ?1 AND id = ?2)
-                   AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)
-                 ORDER BY rowid DESC LIMIT 100",
-                )
+                .prepare(HISTORY)
                 .bind(&[workspace.owner.clone().into(), head.id.to_string().into()])?
                 .all()
                 .await?
