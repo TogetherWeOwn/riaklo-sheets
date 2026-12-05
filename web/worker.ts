@@ -68,7 +68,7 @@ export default {
     if (token && /^[a-f\d]{32}$/i.test(token)) {
       rewriter.on('body', {
         element(element) {
-          element.append(`<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`, { html: true });
+          element.append(`<script defer fetchpriority="low" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`, { html: true });
         }
       });
     }

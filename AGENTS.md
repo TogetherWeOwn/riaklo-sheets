@@ -9,6 +9,8 @@
 - **Availability** defaults to flag off. Both Workers ship with workers.dev, preview URLs and routes off. Isolated test-site deploys enable workers.dev only on the web ingress and use a private service binding for storage. [`web/wrangler.toml:4`] `workers_dev = false` [`web/wrangler.toml:27`] `SHEETS_TEST_ENABLED = "false"` [`workers/api/wrangler.toml:4`] `workers_dev = false`
 - **Observability** uses Cloudflare Web Analytics on HTML responses, request IDs on errors and Workers Logs and Traces. [`web/worker.ts`] `CF_WEB_ANALYTICS_TOKEN` [`web/wrangler.toml`] `redact_query_string = true` [`workers/api/wrangler.toml`] `[observability.traces]`
 - **Test sites** use an hourly deterministic sweep restricted to this app's row-slug prefix. [`.github/workflows/test-site-sweep.yml`] `--project riaklo --key-prefix sheets --apply`
+- **Production target** keeps the checked-in profiles private. The protected release workflow adds the web Custom Domain only after both production flags are enabled. The API remains private with D1 bound. [`web/wrangler.toml`] `SHEETS_ORIGIN = "https://sheets.riaklo.com"` [`workers/api/wrangler.toml`] `[[env.production.d1_databases]]` [`.github/workflows/sheets-release.yml`] `SHEETS_PRODUCTION_LIVE`
+- **Release artifacts** contain both Workers, web assets and D1 migrations. The main release checks green CI on the exact commit and matches the staging digest before applying migrations. [`.github/workflows/ci.yml`] `Package and validate the Worker release bundle` [`.github/workflows/sheets-release.yml`] `Match the candidate to the staged bundle`
 
 ## What this project is
 
@@ -29,4 +31,4 @@ The spreadsheet editor, a private app repository on the shared core. Operator is
 
 - Follow the T3 working model for reviews and the release gate. Run scoped pre-push checks and let CI run the full configured suite.
 - Run `cargo fmt --all --check`, Rust clippy and tests, the wasm32 Worker build, and the web typecheck and build. Keep CI concurrency cancellation enabled.
-- Keep this slice on isolated synthetic workers.dev sites. Before live rollout, follow the shared release gate and complete the Privacy & Legal review.
+- Keep this slice on isolated synthetic workers.dev sites. The [release runbook](docs/release.md) has the rollout gates, evidence fields and rollback steps.

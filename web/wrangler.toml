@@ -26,3 +26,19 @@ enabled = true
 APP_NAME = "Riaklo Sheets"
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+
+[env.production]
+name = "sheets-web"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.production.vars]
+APP_NAME = "Riaklo Sheets"
+SHEETS_ORIGIN = "https://sheets.riaklo.com"
+SHEETS_TEST_ENABLED = "false"
+DATA_LIFECYCLE_ENABLED = "false"
+
+[[env.production.services]]
+binding = "SHEETS"
+service = "sheets-api"
