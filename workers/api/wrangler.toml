@@ -26,3 +26,18 @@ DATA_LIFECYCLE_ENABLED = "false"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[env.production]
+name = "sheets-api"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.production.vars]
+SHEETS_TEST_ENABLED = "false"
+DATA_LIFECYCLE_ENABLED = "false"
+
+[[env.production.d1_databases]]
+binding = "SHEETS_DB"
+database_name = "sheets-db"
+migrations_dir = "migrations"

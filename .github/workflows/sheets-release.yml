@@ -1,0 +1,131 @@
+name: Sheets release
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deploy the candidate to a test site or release it through production
+        type: choice
+        options: [test, production]
+        required: true
+      ci_run:
+        description: Successful main CI run for this exact commit
+        type: string
+        required: true
+      staging_run:
+        description: Successful test release run for this artifact (production)
+        type: string
+      release_record:
+        description: T3 thread link with working model §2 step 8 evidence and approval (production)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ inputs.target == 'test' && format('deploy-ts-sheetsrelease{0}', github.run_id) || 'deploy-sheets-production' }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the exact main CI run and staging evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          CI_RUN: ${{ inputs.ci_run }}
+          STAGING_RUN: ${{ inputs.staging_run }}
+          RELEASE_RECORD: ${{ inputs.release_record }}
+        run: |
+          set -euo pipefail
+          [[ "$CI_RUN" =~ ^[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$CI_RUN" | jq -e --arg sha "$GITHUB_SHA" '
+            .path == ".github/workflows/ci.yml" and .event == "push" and
+            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+          if [[ "$TARGET" == production ]]; then
+            [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
+            [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|t3-thread://v2/[0-9a-f-]{36}/[^[:space:]]+)$ ]]
+            gh api "$repo/actions/runs/$STAGING_RUN" | jq -e --arg sha "$GITHUB_SHA" '
+              .path == ".github/workflows/sheets-release.yml" and .event == "workflow_dispatch" and
+              .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+            gh api "$repo/actions/runs/$STAGING_RUN/jobs" --paginate |
+              jq -se '[.[].jobs[]] | any(.name == "Deploy and verify the Sheets test site" and .conclusion == "success")'
+            printf 'Release record %s\nStaged build %s at %s\n' "$RELEASE_RECORD" "$STAGING_RUN" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            [[ "$TARGET" == test && -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
+          fi
+
+  deploy:
+    name: ${{ inputs.target == 'test' && 'Deploy and verify the Sheets test site' || 'Deploy Sheets production' }}
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.target == 'test' && 'staging' || 'production' }}
+      deployment: ${{ inputs.target == 'production' }}
+    steps:
+      - name: Require production launch approval and live core
+        if: inputs.target == 'production'
+        env:
+          SHEETS_PRODUCTION_LIVE: ${{ vars.SHEETS_PRODUCTION_LIVE }}
+          SHEETS_CORE_PROD_LIVE: ${{ vars.SHEETS_CORE_PROD_LIVE }}
+        run: test "$SHEETS_PRODUCTION_LIVE" = true && test "$SHEETS_CORE_PROD_LIVE" = true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sheets-release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run }}
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: inputs.target == 'production'
+        with:
+          name: sheets-stage-proof
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.staging_run }}
+          path: ${{ runner.temp }}/proof
+      - name: Match the candidate to the staged bundle
+        if: inputs.target == 'production'
+        working-directory: ${{ runner.temp }}/candidate
+        run: sha256sum --strict --check "$RUNNER_TEMP/proof/sheets-release.sha256"
+      - name: Install the pinned Wrangler
+        run: |
+          version=$(node -p "require('./web/package-lock.json').packages['node_modules/wrangler'].version")
+          npm install --prefix "$RUNNER_TEMP/deploy" --no-save --no-audit --no-fund "wrangler@$version"
+      - name: Apply migrations and deploy the checked artifacts
+        env:
+          TARGET: ${{ inputs.target }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_TOKEN }}
+          SHEETS_PRODUCTION_LIVE: ${{ vars.SHEETS_PRODUCTION_LIVE }}
+          SHEETS_CORE_PROD_LIVE: ${{ vars.SHEETS_CORE_PROD_LIVE }}
+          SHEETS_PRODUCTION_D1_ID: ${{ vars.SHEETS_PRODUCTION_D1_ID }}
+          SHEETS_WRANGLER: ${{ runner.temp }}/deploy/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/bundle"
+          tar -xzf "$RUNNER_TEMP/candidate/sheets-release.tar.gz" -C "$RUNNER_TEMP/bundle"
+          python3 -B .github/scripts/deploy_sheets.py "$TARGET" "$RUNNER_TEMP/bundle" --site-key "sheetsrelease$GITHUB_RUN_ID" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Record the staged artifact digest
+        if: inputs.target == 'test'
+        working-directory: ${{ runner.temp }}/candidate
+        run: sha256sum sheets-release.tar.gz > "$RUNNER_TEMP/sheets-release.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.target == 'test'
+        with:
+          name: sheets-stage-proof
+          path: ${{ runner.temp }}/sheets-release.sha256
+          if-no-files-found: error
+          retention-days: 14
