@@ -22,7 +22,7 @@
   "dependencies": {
     "jose": "6.2.19",
     "openid-client": "6.9.1",
-    "suite-web-shell": "github:TogetherWeOwn/riaklo#16e68ff60a5a8aeed67f46e2032eb6ad3cb82979"
+    "suite-web-shell": "github:TogetherWeOwn/riaklo#4d8ca39b07e2ff5681ca16ffbe0fc5fce6b41556"
   },
   "imports": {
     "#lib/*": "./src/lib/*"
