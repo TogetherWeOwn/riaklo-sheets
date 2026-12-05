@@ -25,14 +25,18 @@ export async function measureReads(send, session, { sheet, marker, sampleCount }
   async function open(cookie) {
     const started = performance.now();
     const response = await send(`/${query}`, cookie);
+    if (response.status !== 200 || !response.body) {
+      assert.fail(`Open failed with ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    }
     const reader = response.body.getReader();
     const first = await reader.read();
     const elapsed = performance.now() - started;
-    let html = new TextDecoder().decode(first.value);
+    const decoder = new TextDecoder();
+    let html = decoder.decode(first.value, { stream: true });
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      html += new TextDecoder().decode(chunk.value);
+      html += decoder.decode(chunk.value, { stream: true });
     }
-    assert.equal(response.status, 200, `Open failed: ${html.slice(0, 300)}`);
+    html += decoder.decode();
     assert.ok(html.includes(marker), 'Open must return the saved body');
     return elapsed;
   }
