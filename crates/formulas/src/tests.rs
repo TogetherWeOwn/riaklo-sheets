@@ -1,0 +1,345 @@
+use super::{FormulaError, Sheet, Value};
+
+fn sheet(rows: u32, columns: u32, cells: &[(&str, &str)]) -> Sheet {
+    let mut sheet = Sheet::new(rows, columns);
+    for &(address, value) in cells {
+        sheet.set(address, value).unwrap();
+    }
+    sheet.recalculate();
+    sheet
+}
+
+fn assert_values(sheet: &Sheet, expected: &[(&str, Value)]) {
+    for (address, value) in expected {
+        assert_eq!(sheet.value(address), Ok(value), "cell {address}");
+    }
+}
+
+#[test]
+fn aggregates_rectangles_in_either_direction_and_mixed_arguments() {
+    use Value::Number;
+
+    let sheet = sheet(
+        10,
+        30,
+        &[
+            ("A1", "2"),
+            ("A2", "4"),
+            ("B2", "-6"),
+            ("B9", "8"),
+            ("A9", "text"),
+            ("AA1", "12"),
+            ("C1", "=SUM( b9 : a1 , 1, AA1)"),
+            ("C2", "=AVERAGE(A1:B9)"),
+            ("C3", "=min(A1:B9, 0)"),
+            ("C4", "=MAX(A1:B9)"),
+            ("C5", "=COUNT(A1:B9, 5)"),
+            ("C6", "=A2"),
+            ("C7", "=C1"),
+            ("C8", "=SUM(A1,A1:A2,A2)"),
+        ],
+    );
+    assert_values(
+        &sheet,
+        &[
+            ("c1", Number(21.0)),
+            ("C2", Number(2.0)),
+            ("C3", Number(-6.0)),
+            ("C4", Number(8.0)),
+            ("C5", Number(5.0)),
+            ("C6", Number(4.0)),
+            ("C7", Number(21.0)),
+            ("C8", Number(12.0)),
+        ],
+    );
+}
+
+#[test]
+fn evaluates_nested_functions_and_spreadsheet_literals() {
+    use Value::{Boolean, Number, Text};
+
+    let sheet = sheet(
+        13,
+        4,
+        &[
+            ("A1", "-1.235"),
+            ("A2", "Café"),
+            (
+                "B1",
+                "=IF(AND(A1 < 0, OR(FALSE, 2)), ROUND(ABS(A1), 2), 1/0)",
+            ),
+            (
+                "B2",
+                "=IF(FALSE, 1/0, CONCAT(A2, \" says \"\"hi\"\" \", B1, TRUE))",
+            ),
+            ("B3", "=COUNTA(A1:A4, \"\", FALSE, ABS(-5))"),
+            ("B4", "=CONCAT(A2:B1)"),
+            ("B5", "=ROUND(-135, -1)"),
+            ("B6", "=AND(TRUE, 0)"),
+            ("B7", "=OR(FALSE, 0)"),
+            ("B8", "=IF(5<>5, \"unused\")"),
+            ("B9", "=1 - 2*3 + (8/4) + .5e+1"),
+            ("B10", "=ROUND(1.005, 2)"),
+            ("B11", "=ROUND(-1.005, 2)"),
+            ("B12", "=ROUND(1e300, 30)"),
+            ("B13", "=ROUND(-0.4, 0)"),
+        ],
+    );
+    assert_values(
+        &sheet,
+        &[
+            ("B1", Number(1.24)),
+            ("B2", Text("Café says \"hi\" 1.24TRUE".to_owned())),
+            ("B3", Number(5.0)),
+            (
+                "B4",
+                Text("-1.2351.24CaféCafé says \"hi\" 1.24TRUE".to_owned()),
+            ),
+            ("B5", Number(-140.0)),
+            ("B6", Boolean(false)),
+            ("B7", Boolean(false)),
+            ("B8", Boolean(false)),
+            ("B9", Number(2.0)),
+            ("B10", Number(1.01)),
+            ("B11", Number(-1.01)),
+            ("B12", Number(1e300)),
+        ],
+    );
+    assert_eq!(sheet.value("B13").unwrap().to_string(), "0");
+}
+
+#[test]
+fn counta_counts_formula_cells_with_blank_results() {
+    let mut sheet = sheet(4, 3, &[("B1", "=A1"), ("C1", "=COUNTA(B1:B2,B1,A1)")]);
+    assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(2.0))]);
+
+    sheet.set("B1", "").unwrap();
+    assert_eq!(sheet.recalculate(), 2);
+    assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(0.0))]);
+}
+
+#[test]
+fn reports_and_propagates_typed_errors() {
+    use FormulaError::{Cycle, DivZero, Name, Ref, Value as BadValue};
+    use Value::{Error, Number};
+
+    let mut sheet = sheet(
+        8,
+        4,
+        &[
+            ("A1", "=AVERAGE(D1:D4)"),
+            ("A2", "=1 / -0"),
+            ("A3", "=SUM(D1:E1)"),
+            ("A4", "=MISSING(1)"),
+            ("A5", "=ABS(\"no\")"),
+            ("A6", "=A0"),
+            ("A7", "=SUM(1e309)"),
+            ("A8", "=A8"),
+            ("B1", "=SUM(A1)"),
+            ("B2", "=AND(FALSE, A3)"),
+            ("B3", "=ROUND(1, 0.5)"),
+            ("B4", "=ABS(1, 2)"),
+            ("B5", "=SUM(1,)"),
+            ("B6", "=D1:D3"),
+            ("B7", "=IF(FALSE, E1, 7)"),
+            ("B8", "=COUNTA(A1:A8)"),
+            ("C1", "=IF(TRUE, 7, MISSING(1))"),
+            ("C2", "=SUM(1e308, 1e308)"),
+        ],
+    );
+    assert_values(
+        &sheet,
+        &[
+            ("A1", Error(DivZero)),
+            ("A2", Error(DivZero)),
+            ("A3", Error(Ref)),
+            ("A4", Error(Name)),
+            ("A5", Error(BadValue)),
+            ("A6", Error(Ref)),
+            ("A7", Error(BadValue)),
+            ("A8", Error(Cycle)),
+            ("B1", Error(DivZero)),
+            ("B2", Error(Ref)),
+            ("B3", Error(BadValue)),
+            ("B4", Error(BadValue)),
+            ("B5", Error(BadValue)),
+            ("B6", Error(BadValue)),
+            ("B7", Number(7.0)),
+            ("B8", Number(8.0)),
+            ("C1", Number(7.0)),
+            ("C2", Error(BadValue)),
+        ],
+    );
+    assert_eq!(sheet.value("A01"), Err(Ref));
+    assert_eq!(sheet.set("E1", "=1"), Err(Ref));
+    assert_eq!(sheet.recalculate(), 0);
+    for (error, display) in [
+        (DivZero, "#DIV/0!"),
+        (Ref, "#REF!"),
+        (BadValue, "#VALUE!"),
+        (Name, "#NAME?"),
+        (Cycle, "#CYCLE!"),
+    ] {
+        assert_eq!(Error(error).to_string(), display);
+    }
+}
+
+#[test]
+fn recalculates_only_edited_cells_and_their_dependents() {
+    use Value::{Blank, Number};
+
+    let mut sheet = sheet(
+        4,
+        4,
+        &[
+            ("A1", "1"),
+            ("B1", "=SUM(A1:A3,A1)"),
+            ("C1", "=SUM(B1)"),
+            ("D1", "=COUNT(A4)"),
+        ],
+    );
+    assert_eq!(sheet.recalculate(), 0);
+
+    // Inserting previously blank range members invalidates their readers.
+    sheet.set("A2", "5").unwrap();
+    sheet.set("A3", "2").unwrap();
+    assert_values(&sheet, &[("A2", Blank), ("C1", Number(2.0))]);
+    assert_eq!(sheet.recalculate(), 4);
+    assert_values(&sheet, &[("B1", Number(9.0)), ("C1", Number(9.0))]);
+
+    // Replacing a formula removes its previous reverse dependencies.
+    sheet.set("B1", "=D1").unwrap();
+    assert_eq!(sheet.recalculate(), 2);
+    sheet.set("A2", "").unwrap();
+    assert_eq!(sheet.recalculate(), 1);
+    assert_values(&sheet, &[("A2", Blank), ("C1", Number(0.0))]);
+
+    sheet.set("A4", "1").unwrap();
+    assert_eq!(sheet.recalculate(), 4);
+    assert_values(&sheet, &[("C1", Number(1.0))]);
+
+    sheet.set("B1", "").unwrap();
+    assert_eq!(sheet.recalculate(), 2);
+    sheet.set("A4", "").unwrap();
+    assert_eq!(sheet.recalculate(), 2);
+    assert_values(&sheet, &[("B1", Blank), ("C1", Number(0.0))]);
+}
+
+#[test]
+fn detects_cycle_members_through_ranges_and_recovers_after_an_edit() {
+    use Value::{Error, Number};
+
+    let mut sheet = sheet(
+        4,
+        6,
+        &[
+            ("A1", "1"),
+            ("B1", "=SUM(A1:A2)"),
+            ("C1", "=B1"),
+            ("D1", "=IF(A1=1, 7, B1)"),
+            ("E1", "=D1"),
+            ("F1", "=SUM(F1:F2)"),
+        ],
+    );
+    sheet.set("A2", "=B1").unwrap();
+    assert_eq!(sheet.recalculate(), 5);
+    assert_values(
+        &sheet,
+        &[
+            ("A2", Error(FormulaError::Cycle)),
+            ("B1", Error(FormulaError::Cycle)),
+            ("C1", Error(FormulaError::Cycle)),
+            ("D1", Number(7.0)),
+            ("E1", Number(7.0)),
+            ("F1", Error(FormulaError::Cycle)),
+        ],
+    );
+    sheet.set("A1", "2").unwrap();
+    assert_eq!(sheet.recalculate(), 6);
+    assert_values(&sheet, &[("E1", Error(FormulaError::Cycle))]);
+    sheet.set("A2", "3").unwrap();
+    assert_eq!(sheet.recalculate(), 5);
+    assert_values(
+        &sheet,
+        &[
+            ("C1", Number(5.0)),
+            ("D1", Number(5.0)),
+            ("E1", Number(5.0)),
+            ("F1", Error(FormulaError::Cycle)),
+        ],
+    );
+}
+
+#[test]
+fn bounds_formula_expansion_and_concatenation() {
+    let mut sheet = sheet(
+        10_001,
+        3,
+        &[("B1", "=SUM(A1:A10000)"), ("B2", "=SUM(A1:A10001)")],
+    );
+    let nested = format!("={}1{}", "(".repeat(1_000), ")".repeat(1_000));
+    sheet.set("B3", &nested).unwrap();
+    sheet.set("A1", &"é".repeat(4096)).unwrap();
+    sheet.set("C1", "=CONCAT(A1,A1)").unwrap();
+    sheet.set("C2", "=CONCAT(C1,C1)").unwrap();
+    sheet.set("C3", "=SUM(A1:A10000, A1)").unwrap();
+    sheet.recalculate();
+    let error = Value::Error(FormulaError::Value);
+    assert_values(
+        &sheet,
+        &[
+            ("B1", Value::Number(0.0)),
+            ("B2", error.clone()),
+            ("B3", error.clone()),
+            ("C1", Value::Text("é".repeat(8192))),
+            ("C2", error.clone()),
+            ("C3", error),
+        ],
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn recalculates_10_000_cells_within_p95_budget() {
+    use std::time::{Duration, Instant};
+
+    const CELLS: u32 = 10_000;
+    const WARMUPS: u32 = 3;
+    const SAMPLES: usize = 40;
+    const BUDGET: Duration = Duration::from_millis(100);
+
+    let mut sheet = Sheet::new(CELLS, 1);
+    sheet.set("A1", "0").unwrap();
+    for row in 2..=CELLS {
+        sheet
+            .set(&format!("A{row}"), &format!("=SUM(A{},1)", row - 1))
+            .unwrap();
+    }
+    assert_eq!(sheet.recalculate(), CELLS as usize);
+
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for sample in 1..=WARMUPS + SAMPLES as u32 {
+        sheet.set("A1", &sample.to_string()).unwrap();
+        let start = Instant::now();
+        let recalculated = sheet.recalculate();
+        let elapsed = start.elapsed();
+        assert_eq!(recalculated, CELLS as usize);
+        assert_values(
+            &sheet,
+            &[("A10000", Value::Number(f64::from(sample + CELLS - 1)))],
+        );
+        if sample > WARMUPS {
+            samples.push(elapsed);
+        }
+    }
+
+    samples.sort_unstable();
+    let p95 = samples[(SAMPLES * 95).div_ceil(100) - 1];
+    let report = format!(
+        "10,000-cell recalculation p95 {:.2} ms across {SAMPLES} samples (budget {} ms)",
+        p95.as_secs_f64() * 1_000.0,
+        BUDGET.as_millis()
+    );
+    println!("{report}");
+    assert!(p95 <= BUDGET, "{report}");
+}
