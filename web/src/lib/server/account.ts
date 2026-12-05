@@ -140,11 +140,12 @@ function appList(value: unknown): value is string[] {
 export async function sheetMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
-  return loadMember(event, session.subject, session.token);
+  const member = await loadMember(event, session.subject, session.token);
+  if (member) event.locals.verifiedSession = true;
+  return member;
 }
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
-
   const account = await accountApi(event, '/api/v1/account-session', token) as {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null | undefined;

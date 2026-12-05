@@ -16,6 +16,8 @@ export interface WorkerEnv {
   SUPPORT_INTAKE_ENABLED?: string;
   SUPPORT_REPORT_ORIGIN?: string;
   GIT_SHA?: string;
+  RELIABILITY_SIGNALS_ENABLED?: string;
+  RELIABILITY_REQUESTS?: AnalyticsEngineDataset;
   SHEETS?: Fetcher;
 }
 
@@ -30,5 +32,6 @@ export function preview(event: RequestEvent) {
 }
 
 export function failRequest(event: RequestEvent, status: number, message: string, retry?: App.Error['retry']): never {
+  if (event.isDataRequest && status >= 500) event.locals.dataFailureStatus = status;
   error(status, { message, requestId: event.locals.requestId, retry });
 }
