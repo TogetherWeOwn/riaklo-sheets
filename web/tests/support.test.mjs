@@ -81,7 +81,7 @@ test('public help and web errors include the expected references and RUM', { tim
       redirect: 'manual'
     });
     assert.equal(legacy.status, 303);
-    assert.equal(legacy.headers.get('location'), reportLink);
+    assert.equal(legacy.headers.get('location'), reportLink + '#');
     assert.equal(legacy.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(await legacy.text(), '');
     const report = await get(reportLink);
@@ -105,6 +105,37 @@ test('public help and web errors include the expected references and RUM', { tim
   });
   assert.equal(form.status, 405);
   assert.equal((await form.json()).error.requestId, requestId(form));
+});
+
+test('support URLs discard queries before rendering', { timeout: 30_000 }, async (t) => {
+  const worker = await startWorker(t, 'wrangler.toml');
+  const origin = await worker.url;
+  const diagnosticId = 'c0ffee00-c0ff-4000-8000-000000000221';
+  const crafted = `?%72equestId=${diagnosticId}&requestId=duplicate&title=%ZZ&next=%2F%2Fexample.test`;
+  for (const [path, query, method] of [
+    ['/support', crafted, 'GET'],
+    ['/support/', crafted, 'HEAD'],
+    [reportLink, crafted, 'GET'],
+    ['/%73upport', crafted, 'GET'],
+    ['/support%2F', crafted, 'GET'],
+    ['/%2573upport%252freport', crafted, 'GET'],
+    ['/SuPpOrT/Report', crafted, 'GET'],
+    ['/support', '?', 'GET']
+  ]) {
+    const response = await worker.fetch(new URL(path + query, origin), { method, redirect: 'manual' });
+    assert.equal(response.status, 303, path);
+    assert.equal(response.headers.get('location'), path + '#', path);
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer', path);
+    assert.equal(response.headers.get('cache-control'), 'no-store', path);
+    assert.notEqual(requestId(response), diagnosticId, path);
+    assert.equal(await response.text(), '', path);
+  }
+  const rejected = await worker.fetch(new URL('/support%2Freport' + crafted, origin), {
+    method: 'POST', redirect: 'manual'
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.headers.get('location'), null);
+  assert.equal(await rejected.text(), `Use the support page URL.\nRequest ID ${requestId(rejected)}`);
 });
 
 test('enabled report page links to the shared core form', { timeout: 30_000 }, async (t) => {
