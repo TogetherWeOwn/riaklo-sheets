@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { reportProblemHref } from '../lib/support';
 </script>
 
 <svelte:head><title>Request failed</title></svelte:head>
@@ -8,3 +9,4 @@
 <p>{page.error?.message}</p>
 <p>Request ID <code data-request-id>{page.error?.requestId}</code></p>
 <a href="/">Return to the editor</a>
+<p><a data-report-problem href={reportProblemHref(page.error?.requestId)}>Report a problem</a></p>

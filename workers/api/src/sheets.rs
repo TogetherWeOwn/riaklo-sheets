@@ -173,12 +173,18 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         Ok(response) => response,
         Err(_) => Response::error("Sheet service temporarily unavailable.", 503)?,
     };
-    if response.status_code() >= 400 {
+    let status = response.status_code();
+    if status >= 400 {
         console_error!(
             "sheet_request_failed request_id={} status={}",
             request_id,
-            response.status_code()
+            status
         );
+        let message = response.text().await?;
+        response = Response::builder()
+            .with_status(status)
+            .with_headers(response.headers().clone())
+            .ok(format!("{message}\nRequest ID {request_id}"))?;
     }
     response
         .headers_mut()
