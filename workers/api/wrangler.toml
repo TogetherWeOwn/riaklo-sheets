@@ -24,6 +24,7 @@ enabled = true
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
 REVISION_COMPACTION_ENABLED = "false"
+REVISION_BYTES_ENABLED = "false"
 
 [triggers]
 crons = ["*/5 * * * *"]
@@ -38,6 +39,7 @@ routes = []
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
 REVISION_COMPACTION_ENABLED = "false"
+REVISION_BYTES_ENABLED = "false"
 
 [[env.production.d1_databases]]
 binding = "SHEETS_DB"

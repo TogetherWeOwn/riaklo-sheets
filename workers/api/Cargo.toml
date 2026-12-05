@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = "0.3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 kofra-s3 = { git = "https://github.com/TogetherWeOwn/riaklo.git", tag = "kofra-s3-v0.1.0", features = ["workers"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,3 +18,6 @@ sha2 = "0.10"
 suite-core = { git = "https://github.com/TogetherWeOwn/riaklo.git", tag = "suite-core-v0.1.1" }
 uuid = { version = "1", features = ["v4", "js", "serde"] }
 worker = { version = "0.9", features = ["d1"] }
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

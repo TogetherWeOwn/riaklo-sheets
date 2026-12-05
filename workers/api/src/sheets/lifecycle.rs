@@ -24,6 +24,7 @@ struct Erasure {
 struct Version {
     owner: String,
     revision: String,
+    body_revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +175,7 @@ impl Workspace {
         let statements = [
             "DELETE FROM sheets WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",
             "DELETE FROM retained_versions WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",
+            "DELETE FROM revision_bodies WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2)",
             "DELETE FROM admissions WHERE owner = ?1 AND EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND token = ?2 AND closing = 1)",
             "DELETE FROM erasures WHERE owner = ?1 AND token = ?2",
         ]
@@ -181,7 +183,7 @@ impl Workspace {
         .map(|sql| self.db.prepare(sql).bind(&[self.owner.clone().into(), job.token.clone().into()]))
         .collect::<Result<Vec<_>>>()?;
         let results = self.db.batch(statements).await?;
-        Ok(results[3].meta()?.and_then(|meta| meta.changes) == Some(1))
+        Ok(results[4].meta()?.and_then(|meta| meta.changes) == Some(1))
     }
 }
 
@@ -357,8 +359,13 @@ async fn expire_versions(env: &Env, store: &ObjectStore, compaction_enabled: boo
                 WHERE expires <= unixepoch() AND compact_after IS NULL
                   AND (NOT ?1 OR saved_at IS NULL)
             )
-            SELECT owner, revision FROM due v
+            SELECT v.owner, v.revision, b.body_revision FROM due v
+            LEFT JOIN revision_bodies b ON b.owner = v.owner AND b.revision = v.revision
             WHERE NOT EXISTS (SELECT 1 FROM sheets WHERE owner = v.owner AND revision = v.revision)
+              AND NOT EXISTS (
+                SELECT 1 FROM revision_bodies ref WHERE ref.owner = v.owner
+                  AND ref.body_revision = v.revision AND ref.revision <> v.revision
+              )
             ORDER BY due_at LIMIT 40",
         )
         .bind(&[compaction_enabled.into()])?
@@ -378,20 +385,29 @@ async fn expire_versions(env: &Env, store: &ObjectStore, compaction_enabled: boo
             failed = true;
             continue;
         };
-        // Acquiring the reservation first and committing fresh UUIDs ensures
-        // a due key cannot become the head after this query.
-        if store
-            .remove(&prefix, &workspace.key(revision))
-            .await
-            .is_err()
+        // Aliases own no object. The original revision can expire physically
+        // only after its last alias is gone, including aliases marked for expiry.
+        let owns_object = version
+            .body_revision
+            .as_deref()
+            .is_none_or(|key| key == version.revision);
+        if owns_object
+            && store
+                .remove(&prefix, &workspace.key(revision))
+                .await
+                .is_err()
         {
             failed = true;
             continue;
         }
-        db.prepare("DELETE FROM retained_versions WHERE owner = ? AND revision = ?")
-            .bind(&[workspace.owner.into(), version.revision.into()])?
-            .run()
-            .await?;
+        let params = [workspace.owner.into(), version.revision.into()];
+        let metadata = db
+            .prepare("DELETE FROM revision_bodies WHERE owner = ?1 AND revision = ?2")
+            .bind(&params)?;
+        let version = db
+            .prepare("DELETE FROM retained_versions WHERE owner = ?1 AND revision = ?2")
+            .bind(&params)?;
+        db.batch(vec![metadata, version]).await?;
     }
     if failed {
         return Err("Version expiry needs retry".into());

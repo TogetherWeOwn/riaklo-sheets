@@ -1,4 +1,5 @@
 mod lifecycle;
+mod revisions;
 mod versions;
 
 use kofra_s3::{Client, Credentials, WorkersTransport};
@@ -14,6 +15,15 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 struct Head {
     id: Uuid,
     revision: Uuid,
+    #[serde(skip_serializing)]
+    digest: Option<String>,
+    #[serde(skip_serializing)]
+    body_revision: Option<Uuid>,
+}
+
+enum SaveKind {
+    Edit,
+    Restore,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,20 +109,23 @@ impl Workspace {
 
     async fn head(&self) -> Result<Option<Head>> {
         self.db
-            .prepare("SELECT id, revision FROM sheets WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)")
+            .prepare(
+                "SELECT h.id, h.revision, b.digest, b.body_revision FROM sheets h
+             LEFT JOIN revision_bodies b ON b.owner = h.owner AND b.revision = h.revision
+             WHERE h.owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)",
+            )
             .bind(&[self.owner.clone().into()])?
             .first(None)
             .await
     }
 
     async fn read(&self, env: &Env, head: Head) -> Result<Response> {
-        let Head { id, revision } = head;
-        let object = storage(env)?
-            .get(&env.var("KOFRA_BUCKET")?.to_string(), &self.key(revision))
-            .await
-            .map_err(|_| Error::from("Sheet body unavailable"))?;
-        let body =
-            String::from_utf8(object.body).map_err(|_| Error::from("Invalid sheet encoding"))?;
+        let bytes = self
+            .fetch_body(env, head.body_revision.unwrap_or(head.revision))
+            .await?
+            .ok_or_else(|| Error::from("Sheet body unavailable"))?;
+        let body = String::from_utf8(bytes).map_err(|_| Error::from("Invalid sheet encoding"))?;
+        let Head { id, revision, .. } = head;
         let mut response = Response::from_json(&Sheet { id, revision, body })?;
         if versions::enabled(env) {
             response.headers_mut().set("x-version-history", "true")?;
@@ -126,8 +139,25 @@ impl Workspace {
         head: Option<Head>,
         body: Vec<u8>,
         deadline: i64,
+        kind: SaveKind,
     ) -> Result<Response> {
         let revision = Uuid::new_v4();
+        let digest = revisions::enabled(env).then(|| format!("{:x}", Sha256::digest(&body)));
+        if let Some((head, digest)) = head.as_ref().zip(digest.as_deref()) {
+            if matches!(kind, SaveKind::Edit) && self.unchanged(env, head, digest, &body).await {
+                return self.confirm_unchanged(head, deadline).await;
+            }
+            if let Some(saved) = self.reuse_body(head, revision, digest, deadline).await? {
+                return Response::from_json(&saved);
+            }
+        }
+        let raw_type = "application/json";
+        let (body, content_type) = if digest.is_some() {
+            crate::revision_body::encode(body, raw_type)
+                .map_err(|_| Error::from("Revision compression failed"))?
+        } else {
+            (body, raw_type)
+        };
         if !self
             .reserve_write(revision, head.as_ref().map(|head| head.revision), deadline)
             .await?
@@ -140,7 +170,7 @@ impl Workspace {
                 &env.var("KOFRA_BUCKET")?.to_string(),
                 &self.key(revision),
                 body,
-                Some("application/json"),
+                Some(content_type),
             )
             .await
             .map_err(|_| Error::from("Sheet body write failed"))?;
@@ -160,9 +190,13 @@ impl Workspace {
                   ON CONFLICT(owner) DO NOTHING RETURNING id, revision")
                 .bind(&[revision.clone().into(), self.owner.clone().into(), Uuid::new_v4().to_string().into()])?,
         };
-        let release = self.release_write(&revision)?;
-        let retire = self.retire_write(&revision)?;
-        let result = match self.db.batch(vec![write, release, retire]).await {
+        let mut commit = vec![write];
+        if let Some(digest) = digest {
+            commit.push(self.record_body(&revision, &digest)?);
+        }
+        commit.push(self.release_write(&revision)?);
+        commit.push(self.retire_write(&revision)?);
+        let result = match self.db.batch(commit).await {
             Ok(results) => results,
             Err(problem) => {
                 // The PUT completed. Keep the failed write on the expiry list.
@@ -283,7 +317,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
                 return Response::error("Sheet exceeds the size limit.", 400);
             }
-            workspace.save(env, head, body, deadline).await
+            workspace
+                .save(env, head, body, deadline, SaveKind::Edit)
+                .await
         }
         _ => Response::error("Method not allowed.", 405),
     }
