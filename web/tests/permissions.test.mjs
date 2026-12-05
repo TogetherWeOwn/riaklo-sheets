@@ -477,8 +477,10 @@ if (remote) {
 
       await call('/?/save', member, 303, save('Delete synchronously'));
       const recreated = await db.prepare('SELECT id, revision FROM sheets WHERE owner = ?').bind(ownerKey).first();
+      const beforeDelete = storageRequests;
       const deleted = await call(`/?/delete&sheet=${recreated.id}`, member, 303, new URLSearchParams({ revision: recreated.revision, confirm: 'yes' }));
       assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+      assert.equal(storageRequests - beforeDelete, 2, 'Tracked data needs one DELETE and one empty-prefix LIST');
       assert.equal(await admission('owner'), 204, 'Item deletion keeps enrollment');
       await verifyEmpty();
 

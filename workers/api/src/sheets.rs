@@ -137,7 +137,10 @@ impl Workspace {
     async fn save(
         &self,
         env: &Env,
+        // Present only when the caller already read the head. The expected
+        // revision is always enforced inside the reservation and the commit.
         head: Option<Head>,
+        expected: Option<Uuid>,
         body: Vec<u8>,
         deadline: i64,
         kind: SaveKind,
@@ -159,10 +162,7 @@ impl Workspace {
         } else {
             (body, raw_type)
         };
-        if !self
-            .reserve_write(revision, head.as_ref().map(|head| head.revision), deadline)
-            .await?
-        {
+        if !self.reserve_write(revision, expected, deadline).await? {
             return Response::error("The save could not start. Reopen the editor.", 409);
         }
         // Keep the reservation until the object write is known to have settled.
@@ -177,13 +177,13 @@ impl Workspace {
             .map_err(|_| Error::from("Sheet body write failed"))?;
 
         let revision = revision.to_string();
-        let write = match head {
-            Some(head) => self
+        let write = match expected {
+            Some(expected) => self
                 .db
-                .prepare("UPDATE sheets SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND id = ?3 AND revision = ?4
+                .prepare("UPDATE sheets SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND revision = ?3
                   AND EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
                   AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2) RETURNING id, revision")
-                .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
+                .bind(&[revision.clone().into(), self.owner.clone().into(), expected.to_string().into()])?,
             None => self
                 .db
                 .prepare("INSERT INTO sheets (id, revision, owner) SELECT ?3, ?1, ?2 WHERE EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
@@ -232,7 +232,7 @@ fn enabled(env: &Env) -> bool {
         .is_ok_and(|value| value.to_string() == "true")
 }
 
-async fn route(mut req: Request, env: &Env) -> Result<Response> {
+async fn route(req: Request, env: &Env) -> Result<Response> {
     let csv = matches!(req.path().as_str(), "/csv/import" | "/csv/export");
     if (!matches!(req.path().as_str(), "/sheet" | "/admission" | "/versions") && !csv)
         || !enabled(env)
@@ -276,6 +276,15 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         };
         return workspace.delete(env, target, expected, deadline).await;
     }
+    if req.path() == "/sheet"
+        && req.method() == Method::Put
+        && target.is_none()
+        && !revisions::enabled(env)
+    {
+        // The reservation checks the caller's expected revision atomically,
+        // so a plain edit needs no separate head read.
+        return save_request(req, env, &workspace, None).await;
+    }
     let head = workspace.head().await?;
     if let Some(target) = target {
         // Look up only the caller's row. Foreign and missing IDs get the same
@@ -299,29 +308,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             Some(head) => workspace.read(env, head).await,
             None => Response::from_json(&None::<Sheet>),
         },
-        Method::Put => {
-            let Some(deadline) = lifecycle::write_deadline(&req)? else {
-                return Response::error("Reload the editor before saving.", 409);
-            };
-            let expected = req.headers().get("if-match")?;
-            let expected = match expected.as_deref() {
-                Some("") | None => None,
-                Some(value) => match Uuid::parse_str(value) {
-                    Ok(revision) => Some(revision),
-                    Err(_) => return Response::error("Invalid revision.", 400),
-                },
-            };
-            if head.as_ref().map(|head| head.revision) != expected {
-                return Response::error("A newer revision exists.", 409);
-            }
-            let body = req.bytes().await?;
-            if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
-                return Response::error("Sheet exceeds the size limit.", 400);
-            }
-            workspace
-                .save(env, head, body, deadline, SaveKind::Edit)
-                .await
-        }
+        Method::Put => save_request(req, env, &workspace, head).await,
         _ => Response::error("Method not allowed.", 405),
     }
 }
@@ -402,6 +389,45 @@ fn failure_cause(error: &Error) -> &'static str {
         Error::BadEncoding | Error::Utf8Error(_) => "Invalid encoding",
         _ => "Internal error",
     }
+}
+
+async fn save_request(
+    mut req: Request,
+    env: &Env,
+    workspace: &Workspace,
+    addressed_head: Option<Head>,
+) -> Result<Response> {
+    let Some(deadline) = lifecycle::write_deadline(&req)? else {
+        return Response::error("Reload the editor before saving.", 409);
+    };
+    let expected = req.headers().get("if-match")?;
+    let expected = match expected.as_deref() {
+        Some("") | None => None,
+        Some(value) => match Uuid::parse_str(value) {
+            Ok(revision) => Some(revision),
+            Err(_) => return Response::error("Invalid revision.", 400),
+        },
+    };
+    if addressed_head
+        .as_ref()
+        .is_some_and(|head| Some(head.revision) != expected)
+    {
+        return Response::error("A newer revision exists.", 409);
+    }
+    let body = req.bytes().await?;
+    if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
+        return Response::error("Sheet exceeds the size limit.", 400);
+    }
+    workspace
+        .save(
+            env,
+            addressed_head,
+            expected,
+            body,
+            deadline,
+            SaveKind::Edit,
+        )
+        .await
 }
 
 #[event(fetch)]

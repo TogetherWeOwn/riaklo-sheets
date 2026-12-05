@@ -123,10 +123,7 @@ async function accountApi(event: RequestEvent, path: string, token: string) {
   } catch {
     failRequest(event, 503, 'Could not verify sheet access. Try again.');
   }
-  if (response.status === 401) {
-    signOut(event);
-    return undefined;
-  }
+  if (response.status === 401) return undefined;
   if (!response.ok) failRequest(event, 503, 'Could not verify sheet access. Try again.');
   return await response.json().catch(() => {
     failRequest(event, 503, 'Could not verify sheet access. Try again.');
@@ -153,10 +150,18 @@ export async function sheetMember(event: RequestEvent) {
 }
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
-  const account = await accountApi(event, '/api/v1/account-session', token) as {
+  const [accountResult, billingResult] = await Promise.allSettled([
+    accountApi(event, '/api/v1/account-session', token),
+    accountApi(event, '/billing/v1/entitlements', token)
+  ]);
+  if (accountResult.status === 'rejected') throw accountResult.reason;
+  const account = accountResult.value as {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null | undefined;
-  if (account === undefined) return null;
+  if (account === undefined) {
+    signOut(event);
+    return null;
+  }
   const deadline = account?.delete_after;
   if (!account || account.sub !== subject ||
       typeof account.account_id !== 'string' || !account.account_id ||
@@ -164,10 +169,14 @@ async function loadMember(event: RequestEvent, subject: string, token: string) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const entitlements = await accountApi(event, '/billing/v1/entitlements', token) as {
+  if (billingResult.status === 'rejected') throw billingResult.reason;
+  const entitlements = billingResult.value as {
     account_id?: unknown; apps?: unknown; export_apps?: unknown;
   } | null | undefined;
-  if (entitlements === undefined) return null;
+  if (entitlements === undefined) {
+    signOut(event);
+    return null;
+  }
   if (!entitlements || entitlements.account_id !== account.account_id || !appList(entitlements.apps) ||
       !appList(entitlements.export_apps)) {
     failRequest(event, 503, 'Could not verify sheet access. Try again.');
