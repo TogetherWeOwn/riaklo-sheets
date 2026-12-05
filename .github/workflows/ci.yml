@@ -124,6 +124,8 @@ jobs:
       - run: node --test tests/support.test.mjs
       - name: Exercise sheet permissions with D1 and synthetic services
         run: SHEETS_WEB_BUNDLE="$RUNNER_TEMP/sheets-web-worker" node --test tests/permissions.test.mjs
+      - name: Check the 1,000-sheet history and open latency budget
+        run: SHEETS_WEB_BUNDLE="$RUNNER_TEMP/sheets-web-worker" node --test tests/read-latency.test.mjs
       - name: Package and validate the Worker release bundle
         working-directory: .
         run: |
