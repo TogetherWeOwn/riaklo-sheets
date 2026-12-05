@@ -1,15 +1,17 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { onMount, tick, untrack } from 'svelte';
+  import { forgetPendingSave, readPendingSave, rememberPendingSave } from './pending-save';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
-    maxSheetBytes, type Sheet
+    maxSheetBytes, parseSheet, type Sheet
   } from './sheet';
 
   interface Props {
     saved: { id: string; sheet: Sheet; revision: string } | null;
     form: { sheet: Sheet | null; revision: string; message: string; requestId: string; retrySave?: boolean } | null;
     requestId: string;
+    draftScope?: string;
     signedIn: boolean;
     canEdit: boolean;
     canExport: boolean;
@@ -17,9 +19,10 @@
     onConfirmed: (saved: NonNullable<Props['saved']>) => void;
   }
 
-  let { saved, form, requestId, signedIn, canEdit, canExport, canViewVersions, onConfirmed }: Props = $props();
+  let { saved, form, requestId, draftScope, signedIn, canEdit, canExport, canViewVersions, onConfirmed }: Props = $props();
   let sheet = $state(untrack(() => form?.sheet ?? saved?.sheet ?? emptySheet()));
-  const revision = $derived(form?.revision ?? saved?.revision ?? '');
+  let recoveredRevision = $state<string>();
+  const revision = $derived(recoveredRevision ?? form?.revision ?? saved?.revision ?? '');
   let grid: HTMLTableElement;
   let selected = $state('A1');
   let active = $state('');
@@ -50,13 +53,33 @@
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
-  onMount(() => { ready = true; });
+  onMount(() => {
+    ready = true;
+    const pending = readPendingSave(canEdit ? draftScope : undefined);
+    if (!pending) return;
+    const recovered = parseSheet(pending.body);
+    const sameSheet = pending.id === (saved?.id ?? '');
+    if (!recovered || ((sameSheet || !pending.id) && saved && JSON.stringify(saved.sheet) === pending.body)) {
+      forgetPendingSave();
+      return;
+    }
+    sheet = recovered;
+    recoveredRevision = pending.revision;
+    const retry = sameSheet && pending.revision === (saved?.revision ?? '');
+    saveRequestError = {
+      retry,
+      message: retry ? 'Your previous save was interrupted. Retry.'
+        : 'A newer revision exists. Copy your draft, reopen and retry.'
+    };
+  });
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (readonly || oversized) return cancel();
     const submitted = $state.snapshot(sheet);
     const confirm = onConfirmed;
     formData.set('confirmation', 'inline');
+    if (retrySave) formData.set('replay', 'yes');
+    rememberPendingSave(draftScope, { id: saved?.id ?? '', revision, body });
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
@@ -67,14 +90,17 @@
           saveRequestError = {
             requestId,
             retry,
-            message: retry ? 'The save could not be confirmed. Try again or reopen the saved sheet.'
-              : result.error?.message ?? 'The save request was rejected.'
+            message: retry ? 'The save could not be confirmed. Retry.'
+              : result.error?.message ?? 'Request rejected.'
           };
+          if (!retry) forgetPendingSave();
           return;
         }
         if (result.type === 'success' && result.data?.savedHead) {
           const head = result.data.savedHead as Pick<NonNullable<Props['saved']>, 'id' | 'revision'>;
           confirm({ ...head, sheet: submitted });
+          recoveredRevision = undefined;
+          forgetPendingSave();
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
@@ -260,7 +286,7 @@
   <p class="feedback" role="status">{saveStatus}</p>
   <p class="feedback" role="alert">{#if saveError}{revision ? 'Save failed.' : 'Create sheet failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
   {#if saveError}
-    {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
+    {#if signedIn}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved sheet</a>{/if}
   {/if}
   {#if oversized && canEdit}
     <p role="alert">This sheet exceeds 128 KiB. {canExport ? 'Export the grid as CSV or remove' : 'Remove'} some cell content before saving. Request ID <code>{requestId}</code></p>

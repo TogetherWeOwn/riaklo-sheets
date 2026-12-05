@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { forgetPendingSave } from '#lib/pending-save.ts';
   import SheetEditor from '#lib/SheetEditor.svelte';
   import type { Sheet } from '#lib/sheet.ts';
   import type { PageProps } from './$types';
@@ -32,7 +33,7 @@
   {#if signedIn || form?.message}
     {#key data.saved?.revision}
       <SheetEditor saved={saved ?? null} form={form?.message ? form : null} requestId={data.requestId}
-        {onConfirmed} signedIn={signedIn ?? false}
+        {onConfirmed} draftScope={data.draftScope} signedIn={signedIn ?? false}
         canViewVersions={!deniedSave && !!data.canViewVersions}
         canEdit={!deniedSave && !!data.canEdit} canExport={!deniedSave && !!data.canExport} />
     {/key}
@@ -54,6 +55,6 @@
     </details>
   {/if}
   {#if signedIn}
-    <form method="POST" action="/auth/signout"><button>Sign out</button></form>
+    <form method="POST" action="/auth/signout" onsubmit={forgetPendingSave}><button>Sign out</button></form>
   {/if}
 {/if}

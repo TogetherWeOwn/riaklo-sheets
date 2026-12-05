@@ -8,7 +8,7 @@ const [origin, issuer, sha, phase = 'save'] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/);
 assert.match(issuer, /^https:\/\/ts-[a-z\d-]+-issuer\.[a-z\d-]+\.workers\.dev$/);
 assert.match(sha, /^[a-f\d]{40}$/);
-assert.ok(['save', 'interrupt', 'recover', 'measure'].includes(phase));
+assert.ok(['save', 'interrupt', 'recover', 'measure', 'reliability'].includes(phase));
 const session = readFileSync(0, 'utf8').trim();
 assert.match(session, /^[a-zA-Z0-9_-]{43}$/);
 
@@ -187,6 +187,7 @@ try {
     assert.equal(sha256(await snapshot(stale)), rejectedHash, 'Conflict replaced the local draft');
     await exportSaved(confirmed);
 
+    await stale.getByRole('link', { name: 'Reopen saved sheet' }).click();
     await reloadConfirmed(stale, winner.confirmedRevision, winner.expectedHash);
     await edit(stale, 'B2', 'second-tab edit');
     await saveConfirmed(stale);
@@ -197,6 +198,35 @@ try {
     await reloadConfirmed(stale, baseline.confirmedRevision, baseline.expectedHash);
     await exportSaved(confirmed);
     evidence.confirmedSha256 = baseline.expectedHash;
+  } else if (phase === 'reliability') {
+    await edit(page, 'A1', '14');
+    await edit(page, 'A2', '7');
+    await edit(page, 'A3', '=SUM(A1:A2)');
+    await saveConfirmed(page, (await revision(page)) ? 'Save changes' : 'Create sheet');
+    await edit(page, 'A1', '15');
+    const draftHash = sha256(await snapshot(page));
+    const isSave = (url) => url.origin === origin && url.search.startsWith('?/save');
+    const held = Promise.withResolvers();
+    await page.route(isSave, (route) => { held.resolve(route); }, { times: 1 });
+    await save(page);
+    const route = await held.promise;
+    await Promise.all([page.reload(), route.abort().catch(() => {})]);
+    const recovered = page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted' });
+    await recovered.waitFor();
+    assert.match(await recovered.innerText(), /Editor request ID [a-f\d-]{36}/);
+    assert.equal(sha256(await snapshot(page)), draftHash);
+    await saveConfirmed(page, 'Retry save');
+    await assertCell(page, 'A3', '22');
+
+    await edit(page, 'A1', '16');
+    await page.route(isSave, async (intercepted) => {
+      const response = await intercepted.fetch();
+      assert.equal((await response.json()).type, 'success');
+      await intercepted.abort('failed');
+    }, { times: 1 });
+    await save(page);
+    await saveConfirmed(page, 'Retry save');
+    await assertCell(page, 'A3', '23');
   } else if (phase === 'interrupt') {
     const confirmedRevision = await revision(page);
     const expectedHash = sha256(await snapshot(page));
