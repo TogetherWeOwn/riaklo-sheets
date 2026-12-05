@@ -5,7 +5,7 @@ import wrangler from 'wrangler';
 const { unstable_readConfig, unstable_startWorker } = wrangler;
 const token = '00000000000000000000000000000000';
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const reportLink = '/support/report?requestId=';
+const reportLink = '/support/report';
 const supportLinks = ['/support', '/support/export', '/support/report'];
 
 function requestId(response) {
@@ -24,8 +24,11 @@ async function startWorker(t, path, bindings) {
   assert.equal(config.observability.enabled, true);
   assert.equal(config.observability.logs.enabled, true);
   assert.equal(config.observability.traces.enabled, true);
+  assert.equal(config.observability.redact_query_string, true);
+  assert.equal(config.observability.logs.invocation_logs, false);
   assert.equal(config.vars.SHEETS_TEST_ENABLED, 'false');
   assert.equal(config.workers_dev, false);
+  if (path === 'wrangler.toml') assert.equal(config.vars.SUPPORT_INTAKE_ENABLED, 'false');
   assert.deepEqual(config.routes, []);
 
   // The Rust bundle is built before this smoke runs.
@@ -72,18 +75,22 @@ test('public help and web errors include the expected references and RUM', { tim
     const html = await response.text();
     checkRum(html);
     assert.ok(html.includes(`>${id}</code>`), path);
-    assert.ok(html.includes(`href="${reportLink}${id}"`), path);
+    assert.ok(html.includes(`href="${reportLink}"`), path);
     assert.ok(html.includes('href="/support"'), path);
-    const report = await get(reportLink + id);
+    const legacy = await get(reportLink + '?requestId=' + id + '&title=private-title', 'text/html', {
+      redirect: 'manual'
+    });
+    assert.equal(legacy.status, 303);
+    assert.equal(legacy.headers.get('location'), reportLink);
+    assert.equal(legacy.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await legacy.text(), '');
+    const report = await get(reportLink);
     assert.equal(report.status, 200);
     const reportHtml = await report.text();
     checkRum(reportHtml);
-    assert.ok(reportHtml.includes(`<code>${id}</code>`), path);
+    assert.ok(!reportHtml.includes(id) && !reportHtml.includes('private-title'), path);
     assert.ok(reportHtml.includes('Reports are currently closed.'));
   }
-
-  const invalid = await get(reportLink + 'invalid-request-id');
-  assert.ok(!(await invalid.text()).includes('<code>invalid-request-id</code>'));
 
   const json = await get('/export', 'application/json');
   assert.equal(json.status, 404);
@@ -98,6 +105,19 @@ test('public help and web errors include the expected references and RUM', { tim
   });
   assert.equal(form.status, 405);
   assert.equal((await form.json()).error.requestId, requestId(form));
+});
+
+test('enabled report page links to the shared core form', { timeout: 30_000 }, async (t) => {
+  const core = 'https://ts-riaklo-support-web.example.workers.dev';
+  const worker = await startWorker(t, 'wrangler.toml', {
+    SUPPORT_INTAKE_ENABLED: { type: 'plain_text', value: 'true' },
+    SUPPORT_REPORT_ORIGIN: { type: 'plain_text', value: core }
+  });
+  const response = await worker.fetch(new URL(reportLink, await worker.url));
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes(`href="${core}${reportLink}"`));
+  assert.ok(!html.includes('Reports are currently closed.'));
 });
 
 test('private API errors preserve the web request ID or generate one', { timeout: 30_000 }, async (t) => {

@@ -10,6 +10,8 @@ export interface WorkerEnv {
   CORE_AUTH?: Fetcher;
   SHEETS_COOKIE_KEY?: string;
   CF_WEB_ANALYTICS_TOKEN?: string;
+  SUPPORT_INTAKE_ENABLED?: string;
+  SUPPORT_REPORT_ORIGIN?: string;
   GIT_SHA?: string;
   SHEETS?: Fetcher;
 }

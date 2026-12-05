@@ -26,6 +26,7 @@ enabled = true
 APP_NAME = "Riaklo Sheets"
 SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+SUPPORT_INTAKE_ENABLED = "false"
 
 [env.production]
 name = "sheets-web"
