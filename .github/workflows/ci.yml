@@ -108,6 +108,8 @@ jobs:
             npm ci --no-audit --no-fund
       - run: node --test tests/sheet.test.ts
       - run: npm run check
+      - run: node --test ../workers/reliability/reliability.test.ts
+      - run: npx --no-install wrangler deploy --config ../workers/reliability/wrangler.toml --env production --dry-run --outdir "$RUNNER_TEMP/reliability-worker"
       - run: npm run build
       - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run --outdir "$RUNNER_TEMP/sheets-web-worker"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

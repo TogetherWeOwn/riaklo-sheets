@@ -28,6 +28,7 @@ SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
 SHEETS_ENROLLMENT_PAUSED = "false"
 SHEETS_READ_ONLY = "false"
+RELIABILITY_SIGNALS_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 
 [env.production]
@@ -43,6 +44,11 @@ SHEETS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
 SHEETS_ENROLLMENT_PAUSED = "false"
 SHEETS_READ_ONLY = "false"
+RELIABILITY_SIGNALS_ENABLED = "false"
+
+[[env.production.analytics_engine_datasets]]
+binding = "RELIABILITY_REQUESTS"
+dataset = "sheets_production_requests"
 
 [[env.production.services]]
 binding = "SHEETS"

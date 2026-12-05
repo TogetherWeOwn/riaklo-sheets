@@ -16,6 +16,8 @@ export interface WorkerEnv {
   SUPPORT_INTAKE_ENABLED?: string;
   SUPPORT_REPORT_ORIGIN?: string;
   GIT_SHA?: string;
+  RELIABILITY_SIGNALS_ENABLED?: string;
+  RELIABILITY_REQUESTS?: AnalyticsEngineDataset;
   SHEETS?: Fetcher;
 }
 

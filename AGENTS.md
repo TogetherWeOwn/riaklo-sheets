@@ -13,6 +13,8 @@
 - **Production target** keeps the checked-in profiles private. The protected release workflow adds the web Custom Domain only after both production flags are enabled. The API remains private with D1 bound. [`web/wrangler.toml`] `SHEETS_ORIGIN = "https://sheets.riaklo.com"` [`workers/api/wrangler.toml`] `[[env.production.d1_databases]]` [`.github/workflows/sheets-release.yml`] `SHEETS_PRODUCTION_LIVE`
 - **Release artifacts** contain both Workers, web assets and D1 migrations. The main release checks green CI on the exact commit and matches the staging digest before applying migrations. [`.github/workflows/ci.yml`] `Package and validate the Worker release bundle` [`.github/workflows/sheets-release.yml`] `Match the candidate to the staged bundle`
 
+The [reliability runbook](docs/reliability.md) covers the public probes, signed-in 5xx alerts and readout.
+
 ## What this project is
 
 The spreadsheet editor, a private app repository on the shared core. Operator is TWO Gaming LLC. Work is tracked in the Riaklo queue under the T3 handoff progress directory.

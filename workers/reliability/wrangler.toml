@@ -1,0 +1,54 @@
+name = "riaklo-sheets-reliability-local"
+main = "worker.ts"
+compatibility_date = "2026-12-04"
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = true
+
+[analytics]
+binding = "ANALYTICS_SQL"
+
+[[analytics_engine_datasets]]
+binding = "UPTIME"
+dataset = "sheets_local_uptime"
+
+[vars]
+REQUESTS_DATASET = "sheets_local_requests"
+UPTIME_DATASET = "sheets_local_uptime"
+
+[env.production]
+name = "riaklo-sheets-reliability"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.production.analytics]
+binding = "ANALYTICS_SQL"
+
+[[env.production.analytics_engine_datasets]]
+binding = "UPTIME"
+dataset = "sheets_production_uptime"
+
+[env.production.vars]
+APP_ORIGIN = "https://sheets.riaklo.com"
+REQUESTS_DATASET = "sheets_production_requests"
+UPTIME_DATASET = "sheets_production_uptime"
+# Set MONITORING_START to the first live five-minute UTC slot at release.
+
+[env.production.triggers]
+# Activate through the protected app release.
+crons = []
+# crons = ["*/5 * * * *", "2,17,32,47 * * * *"]

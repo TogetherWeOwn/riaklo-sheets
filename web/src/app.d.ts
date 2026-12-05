@@ -7,6 +7,7 @@ declare global {
       requestId: string;
       env: WorkerEnv;
       retrySave?: boolean;
+      verifiedSession?: boolean;
       deniedSave?: { signedIn: boolean; canExportSaved: boolean };
     }
   }
