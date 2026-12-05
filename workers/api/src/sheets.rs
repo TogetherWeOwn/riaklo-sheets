@@ -8,7 +8,7 @@ use worker::*;
 
 const MAX_BODY_BYTES: usize = 128 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Head {
     id: Uuid,
     revision: Uuid,
@@ -134,10 +134,10 @@ impl Workspace {
                 return Err(problem);
             }
         };
-        if result[0].results::<Head>()?.is_empty() {
+        let Some(saved) = result[0].results::<Head>()?.into_iter().next() else {
             return Response::error("A newer revision exists.", 409);
-        }
-        Response::from_json(&HeadResponse { revision })
+        };
+        Response::from_json(&saved)
     }
 }
 
@@ -154,11 +154,6 @@ fn storage(env: &Env) -> Result<Client<WorkersTransport>> {
         WorkersTransport,
     )
     .map_err(|_| Error::from("Storage configuration invalid"))
-}
-
-#[derive(Serialize)]
-struct HeadResponse {
-    revision: String,
 }
 
 fn enabled(env: &Env) -> bool {

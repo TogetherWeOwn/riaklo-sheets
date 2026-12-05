@@ -64,12 +64,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &web-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Mint shared core read token
+      - &web-core-token
+        name: Mint shared core read token
         id: core-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -78,7 +80,8 @@ jobs:
           owner: TogetherWeOwn
           repositories: riaklo
           permission-contents: read
-      - name: Install locked dependencies
+      - &web-install
+        name: Install locked dependencies
         env:
           CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
         run: |
@@ -131,3 +134,30 @@ jobs:
           path: ${{ runner.temp }}/sheets-release.tar.gz
           if-no-files-found: error
           retention-days: 14
+
+  axe:
+    needs: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *web-node
+      - *web-core-token
+      - *web-install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sheets-release
+          path: ${{ runner.temp }}/sheets-a11y
+      - run: npx --no-install playwright install --with-deps chromium
+      - name: Check WCAG 2.2 AA, reflow and keyboard editing
+        env:
+          A11Y_SHA: ${{ github.sha }}
+        run: |
+          bundle="$RUNNER_TEMP/sheets-a11y"
+          tar -xzf "$bundle/sheets-release.tar.gz" -C "$bundle"
+          A11Y_BUNDLE="$bundle/web" A11Y_ASSETS="$bundle/assets" \
+            A11Y_API="$bundle/api" A11Y_MIGRATIONS="$bundle/migrations" npm run test:a11y
