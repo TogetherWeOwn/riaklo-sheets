@@ -112,7 +112,11 @@ try {
   const authorizationStart = page.waitForResponse((response) =>
     response.url() === origin + '/auth/start' && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  assert.equal((await authorizationStart).status(), 303, 'Browser sign-in form did not redirect');
+  const authorization = await authorizationStart;
+  assert.equal(authorization.status(), 303, 'Browser sign-in form did not redirect');
+  const authorizationUrl = new URL(authorization.headers().location);
+  assert.equal(authorizationUrl.origin, issuer);
+  assert.equal(authorizationUrl.pathname, '/authorize');
   await page.waitForURL(origin + '/');
   await cell(page, 'A1').waitFor();
 
