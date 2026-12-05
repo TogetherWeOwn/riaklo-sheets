@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { enhance } from '$app/forms';
-  import { onMount, untrack } from 'svelte';
+  import { enhance, type SubmitFunction } from '$app/forms';
+  import { onMount, tick, untrack } from 'svelte';
   import { exportRows, maxCsvBytes, sheetFromRows } from './csv';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
@@ -14,14 +14,19 @@
     signedIn: boolean;
     canEdit: boolean;
     canExport: boolean;
+    onConfirmed: (saved: NonNullable<Props['saved']>) => void;
   }
 
-  let { saved, form, requestId, signedIn, canEdit, canExport }: Props = $props();
+  let { saved, form, requestId, signedIn, canEdit, canExport, onConfirmed }: Props = $props();
   let sheet = $state(untrack(() => form?.sheet ?? saved?.sheet ?? emptySheet()));
-  const revision = untrack(() => form?.revision ?? saved?.revision ?? '');
+  const revision = $derived(form?.revision ?? saved?.revision ?? '');
+  let grid: HTMLTableElement;
+  let selected = $state('A1');
   let active = $state('');
+  let beforeEdit = '';
   let file = $state<File>();
   let csvError = $state<{ message: string; requestId: string }>();
+  let gridStatus = $state('');
   let saving = $state(false);
   let converting = $state<'import' | 'export'>();
   let ready = $state(false);
@@ -39,17 +44,109 @@
   const values = $derived(evaluate(sheet));
   const hasFormulaErrors = $derived([...values.values()].some((value) => typeof value === 'object'));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
+  const saveStatus = $derived(saving ? 'Saving…' : form?.message ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
   onMount(() => { ready = true; });
+
+  const save: SubmitFunction = ({ formData, cancel }) => {
+    if (readonly || oversized) return cancel();
+    const submitted = $state.snapshot(sheet);
+    const confirm = onConfirmed;
+    formData.set('confirmation', 'inline');
+    saving = true;
+    return async ({ result, update }) => {
+      try {
+        if (result.type === 'success' && result.data?.savedHead) {
+          const head = result.data.savedHead as Pick<NonNullable<Props['saved']>, 'id' | 'revision'>;
+          confirm({ ...head, sheet: submitted });
+        }
+        const focused = document.activeElement;
+        await update({ refreshAll: false, reset: false, navigate: false });
+        if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
+          && document.activeElement === document.body) focused.focus({ preventScroll: true });
+      } finally {
+        saving = false;
+      }
+    };
+  };
 
   function edit(key: string, value: string) {
     if (value) sheet.cells[key] = value;
     else delete sheet.cells[key];
   }
 
+  function startEditing(key: string) {
+    selected = active = key;
+    beforeEdit = sheet.cells[key] ?? '';
+  }
+
+  function showRows(row: number, column = 0) {
+    page = Math.floor(row / rowsPerPage);
+    selected = address(row, column);
+  }
+
+  async function moveTo(row: number, column: number) {
+    showRows(row, column);
+    const key = selected;
+    await tick();
+    if (selected !== key) return;
+    const cell = grid.querySelector<HTMLElement>(`[data-cell="${key}"]`);
+    cell?.focus({ preventScroll: true });
+    cell?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function navigate(event: KeyboardEvent) {
+    if (!ready || event.isComposing || event.altKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement;
+    const cell = target.closest<HTMLElement>('td[data-cell]');
+    if (!cell) return;
+    const key = cell.dataset.cell!;
+
+    if (target !== cell) {
+      if (event.ctrlKey || !['Escape', 'Enter', 'F2'].includes(event.key)) return;
+      event.preventDefault();
+      if (event.key === 'Escape' && !readonly) edit(key, beforeEdit);
+      cell.focus();
+      return;
+    }
+
+    let row = Number(key.slice(1)) - 1;
+    let column = key.charCodeAt(0) - 65;
+    if (event.ctrlKey && event.key !== 'Home' && event.key !== 'End') return;
+    switch (event.key) {
+      case 'ArrowUp': row--; break;
+      case 'ArrowDown': row++; break;
+      case 'ArrowLeft': column--; break;
+      case 'ArrowRight': column++; break;
+      case 'Home':
+        column = 0;
+        if (event.ctrlKey) row = 0;
+        break;
+      case 'End':
+        column = sheet.columns - 1;
+        if (event.ctrlKey) row = sheet.rows - 1;
+        break;
+      case 'Enter':
+      case 'F2':
+        if (busy) return;
+        event.preventDefault();
+        cell.querySelector('textarea')?.focus();
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    void moveTo(Math.max(0, Math.min(row, sheet.rows - 1)), Math.max(0, Math.min(column, sheet.columns - 1)));
+  }
+
   function addRow() {
     sheet.rows++;
-    page = Math.floor((sheet.rows - 1) / rowsPerPage);
+    showRows(sheet.rows - 1);
+    gridStatus = `Row ${sheet.rows} added.`;
+  }
+
+  function addColumn() {
+    sheet.columns++;
+    gridStatus = `Column ${address(0, sheet.columns - 1)[0]} added.`;
   }
 
   async function convert(operation: 'import' | 'export', input: BodyInit) {
@@ -75,15 +172,18 @@
     }
     converting = 'import';
     csvError = undefined;
+    gridStatus = 'Importing CSV…';
     try {
       const response = await convert('import', file);
       if (response) {
         sheet = sheetFromRows(await response.json());
-        page = 0;
+        showRows(0);
+        gridStatus = 'CSV imported.';
       }
     } catch {
       csvError = { message: 'The CSV file could not be opened. Try again.', requestId };
     } finally {
+      if (csvError) gridStatus = '';
       converting = undefined;
     }
   }
@@ -92,6 +192,7 @@
     if (busy || !canExport) return;
     converting = 'export';
     csvError = undefined;
+    gridStatus = 'Preparing CSV…';
     try {
       const response = await convert('export', JSON.stringify(exportRows(sheet)));
       if (response) {
@@ -103,22 +204,18 @@
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        gridStatus = 'CSV download started.';
       }
     } catch {
       csvError = { message: 'The CSV download could not be prepared. Try again.', requestId };
     } finally {
+      if (csvError) gridStatus = '';
       converting = undefined;
     }
   }
 </script>
 
-<form method="POST" action={'/?/save' + (target ? '&' + target : '')} aria-label="Sheet editor" use:enhance={() => {
-  saving = true;
-  return async ({ update }) => {
-    try { await update({ reset: false }); }
-    finally { saving = false; }
-  };
-}}>
+<form method="POST" action={'/?/save' + (target ? '&' + target : '')} aria-label="Sheet editor" use:enhance={save}>
   <input type="hidden" name="body" value={body} />
   <input type="hidden" name="revision" value={revision} />
 
@@ -126,37 +223,43 @@
 
   <div class="toolbar">
     {#if canEdit}
-      <button type="submit" disabled={readonly || oversized}>{saved ? 'Save changes' : 'Create sheet'}</button>
+      <button type="submit" disabled={!ready || oversized} aria-disabled={readonly || oversized}>
+        {saved ? 'Save changes' : 'Create sheet'}
+      </button>
     {:else if saved}
       <p>Read-only</p>
     {/if}
-    {#if canExport}<button type="button" disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
+    {#if canExport}<button type="button" disabled={!ready} aria-disabled={busy} onclick={exportGrid}>Export grid CSV</button>{/if}
     {#if saved && canExport}
-      <a href={'/export' + sheetQuery} download>Export saved CSV</a>
-      <a href={`/export?format=json&sheet=${saved.id}`} download>Export saved JSON with formulas</a>
+      <a href={'/export' + sheetQuery} download="sheet.csv">Export saved CSV</a>
+      <a href={`/export?format=json&sheet=${saved.id}`} download="sheet.json">Export saved JSON with formulas</a>
     {/if}
-    <p role="status">{saving ? 'Saving…' : converting === 'import' ? 'Importing CSV…' : converting === 'export' ? 'Preparing CSV…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</p>
   </div>
+  <p class="feedback" role="status">{saveStatus}</p>
+  <p class="feedback" role="alert">{#if form?.message}{form.message} Request ID <code>{form.requestId}</code>{/if}</p>
   {#if form?.message}
-    <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
     {#if signedIn}<a href="/">Reopen saved sheet</a>{/if}
   {/if}
   {#if oversized && canEdit}
     <p role="alert">This sheet exceeds 128 KiB. {canExport ? 'Export the grid as CSV or remove' : 'Remove'} some cell content before saving. Request ID <code>{requestId}</code></p>
   {/if}
 
-  <p id="formula-help">
-    {#if canEdit}Select a cell to edit its value or formula. Try <code>=A1</code> or <code>=SUM(A1:A5)</code>.{/if}
-    Functions include SUM, AVERAGE, MIN, MAX, and COUNT.
+  <p id="grid-help">
+    Use arrow keys to move between cells and Tab to leave the grid.
+    {#if canEdit}
+      Press Enter or F2 to edit. Press Enter to keep changes, Shift+Enter for a new line, or Escape to cancel.
+      Try <code>=A1</code> or <code>=SUM(A1:A5)</code>.
+    {:else}
+      Press Enter or F2 to read the cell text, then Escape to return to the grid.
+    {/if}
   </p>
-  {#if hasFormulaErrors}
-    <p role="status">Check cells showing formula errors. Request ID <code>{requestId}</code></p>
-  {/if}
+  <p class="feedback" id="formula-errors" role="status">{#if hasFormulaErrors}Check cells showing formula errors. Request ID <code>{requestId}</code>{/if}</p>
 
   {#if pageCount > 1}
     <div class="toolbar">
       <label for="sheet-row-page">Visible rows</label>
-      <select id="sheet-row-page" bind:value={page} disabled={busy}>
+      <select id="sheet-row-page" value={page} disabled={busy}
+        onchange={(event) => showRows(event.currentTarget.selectedIndex * rowsPerPage)}>
         {#each Array(pageCount) as _, index (index)}
           <option value={index}>{index * rowsPerPage + 1}–{Math.min((index + 1) * rowsPerPage, sheet.rows)}</option>
         {/each}
@@ -164,11 +267,11 @@
     </div>
   {/if}
 
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users can scroll the table region) -->
-  <div class="viewport" role="region" aria-label="Sheet cells" tabindex="0">
-    <table aria-describedby="formula-help">
+  <div class="viewport">
+    <table bind:this={grid} role="grid" aria-label="Sheet cells" aria-describedby="grid-help"
+      aria-rowcount={sheet.rows + 1} onkeydown={navigate}>
       <thead>
-        <tr>
+        <tr aria-rowindex="1">
           <td></td>
           {#each Array(sheet.columns) as _, column (column)}
             <th scope="col">{address(0, column)[0]}</th>
@@ -178,16 +281,20 @@
       <tbody>
         {#each Array(visibleRows) as _, index (firstRow + index)}
           {@const row = firstRow + index}
-          <tr>
+          <tr aria-rowindex={row + 2}>
             <th scope="row">{row + 1}</th>
             {#each Array(sheet.columns) as _, column (column)}
               {@const key = address(row, column)}
               {@const value = values.get(key)}
-              <td class:invalid={typeof value === 'object'}>
+              <td role="gridcell" data-cell={key} tabindex={ready && selected === key && !active ? 0 : -1}
+                aria-label={key + ', ' + (cellText(value) || 'blank')} class:invalid={typeof value === 'object'}>
                 <textarea rows="1" wrap="off" aria-label={'Cell ' + key} spellcheck="false"
+                  tabindex={!ready || active === key ? 0 : -1}
+                  aria-invalid={typeof value === 'object'}
+                  aria-describedby={typeof value === 'object' ? 'formula-errors' : undefined}
                   maxlength={maxCellLength} {readonly}
                   value={active === key ? sheet.cells[key] ?? '' : cellText(value)}
-                  onfocus={() => active = key} onblur={() => active = ''}
+                  onfocus={() => startEditing(key)} onblur={() => active = ''}
                   oninput={(event) => edit(key, event.currentTarget.value)}></textarea>
               </td>
             {/each}
@@ -199,18 +306,19 @@
   {#if canEdit}
     <div class="toolbar">
       <button type="button" disabled={readonly || sheet.rows >= maxRows} onclick={addRow}>Add row</button>
-      <button type="button" disabled={readonly || sheet.columns >= maxColumns} onclick={() => sheet.columns++}>Add column</button>
+      <button type="button" disabled={readonly || sheet.columns >= maxColumns} onclick={addColumn}>Add column</button>
     </div>
     <div class="toolbar import">
       <label for="csv-file">Import CSV</label>
       <input id="csv-file" type="file" accept=".csv,text/csv" disabled={readonly}
         aria-describedby="csv-limits"
         onchange={(event) => { file = event.currentTarget.files?.[0]; csvError = undefined; }} />
-      <button type="button" disabled={readonly || !file} onclick={replaceFromCsv}>Replace grid with CSV</button>
+      <button type="button" disabled={!ready || !file} aria-disabled={readonly || !file} onclick={replaceFromCsv}>Replace grid with CSV</button>
     </div>
     <p id="csv-limits">UTF-8 CSV, up to 1 MiB, 10,000 rows, and 26 columns.</p>
   {/if}
-  {#if csvError}<p role="alert">{csvError.message} Request ID <code>{csvError.requestId}</code></p>{/if}
+  <p class="feedback" role="status">{gridStatus}</p>
+  <p class="feedback" role="alert">{#if csvError}{csvError.message} Request ID <code>{csvError.requestId}</code>{/if}</p>
 </form>
 
 <style>
@@ -222,21 +330,28 @@
     margin-block: var(--suite-space-2);
   }
 
-  .toolbar p { margin: 0; }
-  button, .toolbar a { font: inherit; min-block-size: 2.75rem; }
+  .toolbar p, .feedback:empty { margin: 0; }
+  button, select, .toolbar a { font: inherit; min-block-size: 2.75rem; }
   button { padding-inline: var(--suite-space-2); cursor: pointer; }
   button:disabled { cursor: default; }
+  button[aria-disabled='true']:not(:disabled) { cursor: progress; }
   .toolbar a { display: inline-flex; align-items: center; }
   .import input { max-inline-size: 100%; }
 
   .viewport {
     overflow: auto;
+    max-inline-size: 100%;
     max-block-size: min(60vh, 32rem);
+    scroll-padding-block-start: 2rem;
+    scroll-padding-inline-start: 3.125rem;
     border: 1px solid currentColor;
   }
 
   table { border-collapse: separate; border-spacing: 0; }
-  td, th { border-inline-end: 1px solid var(--suite-color-border, #a4a4a4); border-block-end: 1px solid var(--suite-color-border, #a4a4a4); }
+  td, th {
+    border-inline-end: 1px solid var(--suite-color-control-border);
+    border-block-end: 1px solid var(--suite-color-control-border);
+  }
   th, thead td { background: var(--suite-color-surface); }
   thead th, thead td { position: sticky; inset-block-start: 0; z-index: 1; }
   tbody th, thead td { position: sticky; inset-inline-start: 0; min-inline-size: 3rem; }
@@ -255,6 +370,9 @@
     font: inherit;
   }
 
-  textarea:focus { outline: 2px solid currentColor; outline-offset: -2px; }
+  .viewport :is(td, textarea):focus {
+    outline: 2px solid var(--suite-color-accent);
+    outline-offset: -2px;
+  }
   .invalid textarea { text-decoration: underline wavy; }
 </style>

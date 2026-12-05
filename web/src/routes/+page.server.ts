@@ -66,13 +66,14 @@ export const actions: Actions = {
     const form = await readEditorForm(event);
     const revision = form.get('revision') ?? '';
     const sheet = parseSheet(form.get('body') ?? '');
-    const draft = { sheet, revision, requestId: event.locals.requestId };
+    const draft = { sheet, revision, requestId: event.locals.requestId, deniedSave: undefined as typeof event.locals.deniedSave };
     if (!member?.canEdit) {
       // SvelteKit reloads the page after a failed action. Preserve the submitted
       // draft without loading a sheet the member may no longer be able to read.
       event.locals.deniedSave = { signedIn: !!member, canExportSaved: member?.canExport ?? false };
-      if (!member) return fail(401, { ...draft, message: 'Sign in again before saving. Keep this tab open to retain your draft.' });
-      return fail(403, { ...draft, message: 'You cannot save this sheet. Copy your draft to keep your changes.' });
+      const denied = { ...draft, deniedSave: event.locals.deniedSave };
+      if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Keep this tab open to retain your draft.' });
+      return fail(403, { ...denied, message: 'You cannot save this sheet. Copy your draft to keep your changes.' });
     }
     const headers = sheetHeaders(event, member.subject);
     if (!sheet) return fail(400, { ...draft, message: 'A sheet can contain up to 10,000 rows, 26 columns, 4,096 characters per cell, and 128 KiB in total.' });
@@ -90,6 +91,14 @@ export const actions: Actions = {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft before reopening the saved sheet.' });
     }
     if (!response.ok) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again.' });
+    if (form.get('confirmation') === 'inline') {
+      const saved = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
+      if (typeof saved?.id === 'string' && sheetUuid.test(saved.id)
+        && typeof saved.revision === 'string' && sheetUuid.test(saved.revision)) {
+        return { savedHead: { id: saved.id, revision: saved.revision } };
+      }
+      return fail(503, { ...draft, message: 'Save could not be confirmed. Reopen the saved sheet.' });
+    }
     redirect(303, '/');
   }
 };

@@ -19,6 +19,11 @@
 </Shell>
 
 <style>
+  :global(summary), :global(main form button) {
+    font: inherit;
+    min-block-size: 2.75rem;
+  }
+
   ul {
     display: flex;
     flex-wrap: wrap;
@@ -28,5 +33,10 @@
     list-style: none;
   }
 
-  a { color: inherit; }
+  a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    color: var(--suite-color-accent);
+  }
 </style>

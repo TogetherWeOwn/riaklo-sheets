@@ -1,8 +1,17 @@
 <script lang="ts">
   import SheetEditor from '#lib/SheetEditor.svelte';
+  import type { Sheet } from '#lib/sheet.ts';
   import type { PageProps } from './$types';
 
   let { data, form }: PageProps = $props();
+  let confirmed = $state.raw<{ data: PageProps['data']; saved: { id: string; revision: string; sheet: Sheet } }>();
+  const deniedSave = $derived(form?.deniedSave);
+  const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
+  const saved = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.saved : data.saved);
+  const onConfirmed = $derived.by(() => {
+    const submittedData = data;
+    return (saved: NonNullable<typeof confirmed>['saved']) => confirmed = { data: submittedData, saved };
+  });
 </script>
 
 <svelte:head><title>{data.appName}</title></svelte:head>
@@ -11,32 +20,33 @@
 {#if !data.enabled}
   <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
 {:else}
-  {#if !data.signedIn}
+  {#if !signedIn}
     <form method="POST" action="/auth/start"><button>Sign in</button></form>
   {/if}
-  {#if data.signedIn || form?.message}
+  {#if signedIn || form?.message}
     {#key data.saved?.revision}
-      <SheetEditor saved={data.saved ?? null} form={form ?? null} requestId={data.requestId}
-        signedIn={data.signedIn ?? false} canEdit={data.canEdit ?? false} canExport={data.canExport ?? false} />
+      <SheetEditor saved={saved ?? null} form={form?.message ? form : null} requestId={data.requestId}
+        {onConfirmed} signedIn={signedIn ?? false}
+        canEdit={!deniedSave && !!data.canEdit} canExport={!deniedSave && !!data.canExport} />
     {/key}
   {/if}
-  {#if data.canExportSaved}<a href="/export" download>Export your saved CSV</a>{/if}
+  {#if deniedSave?.canExportSaved ?? data.canExportSaved}<a href="/export" download>Export your saved CSV</a>{/if}
   {#if data.deletion === 'requested'}
     <p role="status">Deletion was requested and may take a few minutes.</p>
   {:else if data.deletion === 'complete'}
     <p role="status">Saved sheet deleted.</p>
   {/if}
-  {#if data.saved && data.canDelete}
+  {#if saved && data.canDelete}
     <details>
       <summary>Delete saved sheet</summary>
-      <form method="POST" action={`/?/delete&sheet=${data.saved.id}`} aria-label="Delete saved sheet">
-        <input type="hidden" name="revision" value={data.saved.revision} />
+      <form method="POST" action={`/?/delete&sheet=${saved.id}`} aria-label="Delete saved sheet">
+        <input type="hidden" name="revision" value={saved.revision} />
         <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this sheet and all saved versions.</label>
         <button type="submit">Delete permanently</button>
       </form>
     </details>
   {/if}
-  {#if data.signedIn}
+  {#if signedIn}
     <form method="POST" action="/auth/signout"><button>Sign out</button></form>
   {/if}
 {/if}
