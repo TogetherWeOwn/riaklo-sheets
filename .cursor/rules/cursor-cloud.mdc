@@ -1,0 +1,6 @@
+---
+description: Cloud agent setup
+alwaysApply: true
+---
+
+Run `bash scripts/setup-worktree.sh`. It needs read access to TogetherWeOwn/riaklo for the pinned core crates and web shell.

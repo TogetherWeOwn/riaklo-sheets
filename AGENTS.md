@@ -1,0 +1,108 @@
+# Riaklo Sheets
+
+Riaklo Sheets is the spreadsheet app of the Riaklo suite (sheets.riaklo.com). `web/` is the SvelteKit app that runs as the public web Worker; `workers/api/` is the private Rust sheet API Worker it reaches through a service binding; `crates/formulas/` holds formula parsing, evaluation and CSV import and export; `workers/reliability/` is the scheduled uptime watch. Accounts, billing, entitlements and the shared web shell come from TogetherWeOwn/riaklo, pinned by tag (Rust) and commit (web).
+
+## What makes Riaklo Sheets special?
+
+- Never lose a confirmed save: the D1 head only advances on the expected revision, and a failed write leaves the previous confirmed sheet readable.
+- Member data stays private: the API trusts only the web Worker's binding, and test sites use synthetic members only.
+- TODO(owner): rank the remaining priorities (speed, cost, accessibility).
+
+## A note from Ricky
+
+I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
+
+Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
+
+The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
+
+TODO(owner): how you want agents to work in this repo.
+
+## Terminology
+
+Say member for a signed-in Riaklo account holder and operator for staff using operator endpoints.
+- Domain terms (sheet, cell, formula, revision, confirmed save, lane, Kofra, core): [00_glossary.md](docs/internals/00_glossary.md).
+
+## The ways to hurt yourself
+
+1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
+1. A save writes an immutable Kofra object first and advances the D1 head only when the expected revision matches. Never update a sheet body in place.
+2. Production is dormant until the protected `production` environment sets `SHEETS_PRODUCTION_LIVE=true` and `SHEETS_CORE_PROD_LIVE=true`. Do not switch either on from a branch or a test.
+3. Test sites live on workers.dev with hyphen-free `sheets`-prefixed lane keys and synthetic members only; the hourly sweep deletes them.
+4. `REVISION_COMPACTION_ENABLED` and `REVISION_BYTES_ENABLED` stay `false` in the checked-in profiles; `deploy_sheets.py` refuses a bundle that turns them on.
+
+## Hit every surface
+
+The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling user-facing work done, walk this list and say which entries applied:
+
+- A new API field lands in `workers/api`, the web Worker that calls it, and the matching D1 migration in `workers/api/migrations/`.
+- A new formula function lands in `crates/formulas` with a test, and in the web grid if it changes input.
+- A change to suite accounts, billing or the shell lands in TogetherWeOwn/riaklo first, then the pin here moves.
+- **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
+
+## Dev servers and test data
+
+See [00_development.md](docs/operations/00_development.md) for setup, ports, and seeding. Agent-specific rules:
+
+- TODO(owner): agent-specific dev rules, for example ports to avoid.
+- **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
+- TODO(owner): more agent-specific dev rules.
+- **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
+
+## Verifying
+
+- Before you push, run `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `cargo test -p <crate>` for each crate you touched. **Do not run workspace-wide checks** (`cargo clippy --workspace`, `cargo test --workspace`) unless asked—CI owns the full suite.
+- Iterate with `cargo test -p <crate> <name>` for one test and `cargo check --locked --target wasm32-unknown-unknown` for the type check.
+- Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md).
+- Give user-visible user-facing changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. TODO(owner): how to inspect the result and what to report.
+
+## Pull requests
+
+- Never make a PR unless the developer explicitly asks you to do so.
+- Conventional commit titles, plain language: `fix(grid): keep the confirmed cells after a stale save`.
+- Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
+- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
+- When babysitting: watch the PR with your forge tooling and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
+
+## Documentation
+
+Most code changes do not need an internal documentation change. Agents can read the code.
+
+- `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
+- Do not document every feature, enumerate fields, methods, constants, timeouts, or migration numbers, narrate control flow, maintain file catalogs, or append PR summaries. Anything that can drift will drift; types, tests, and code already record the implementation. The glossary defines shared vocabulary; it is not a feature index.
+- A local reason the code can't show goes in a short nearby code comment. Use an internal doc when the reasoning crosses boundaries or needs context the code cannot carry well. Link to the relevant source instead of copying it.
+- When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
+- `docs/user/` helps users accomplish tasks in the shipped product's voice, without implementation details or contributor tooling. Focus on what a feature does, how to start, and anything unintuitive—not descriptions of buttons, layouts, or UI tweaks.
+- `docs/operations/` holds maintainer setup, release, and debugging runbooks. Keep end-user server instructions in `docs/user/`.
+
+## Plans and work artifacts
+
+- Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
+- Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
+
+## Where code lives
+
+- `web/`: SvelteKit app and web Worker (`worker.ts`, `wrangler.toml`); tests in `web/tests/`.
+- `workers/api/`: private Rust sheet API Worker and its D1 migrations.
+- `crates/formulas/`: formula parsing and evaluation, and CSV import and export.
+- `workers/reliability/`: scheduled uptime and 5xx watch.
+- `scripts/`: release bundle build and deploy.
+- `.github/scripts/`: deploy and test-site sweep tools used by the release workflow.
+
+### Internal docs by area
+
+Read the matching doc before changing code in that area; code review enforces them.
+
+| Area | Read first |
+| ---- | ---------- |
+| Architecture | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md) |
+| Testing | [15_testing.md](docs/internals/15_testing.md) |
+
+## Taste
+
+- TODO(owner): architectural taste: where complexity belongs.
+- Inferred types over annotations. `unwrap()` and `unsafe` are the enemy.
+- Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show (1–4 lines max; reviewers enforce this).
+- Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
+- If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.

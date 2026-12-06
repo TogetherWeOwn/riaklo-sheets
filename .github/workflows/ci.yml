@@ -1,0 +1,294 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Skips jobs a pull request cannot affect: a documentation or repository
+  # metadata change runs nothing, and a change under a test directory skips the build.
+  # .github/scripts/ci-changes.cjs maps changed files to the gates below. Pushes to
+  # main still run every job. Detection fails open: if the diff cannot be
+  # resolved, or a path is not listed there, everything runs.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      typecheck: ${{ steps.detect.outputs.typecheck }}
+      build: ${{ steps.detect.outputs.build }}
+      test: ${{ steps.detect.outputs.test }}
+    steps:
+      # Only the script and its action; it reads the diff, not the sources.
+      # Depth 2 brings the base commit the change is diffed against.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+          sparse-checkout-cone-mode: false
+
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
+  # The Rust API and the web app pin suite-core, kofra-s3 and suite-web-shell from
+  # the private TogetherWeOwn/riaklo repository. This job alone holds the read-only
+  # core app token: it mirrors that repository and hands the mirror to the jobs
+  # that build, so no job that runs project code ever holds a GitHub token.
+  core_mirror:
+    name: Shared core mirror
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Mint shared core read token
+        id: core-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
+          owner: TogetherWeOwn
+          repositories: riaklo
+          permission-contents: read
+
+      - name: Mirror the shared core repository
+        env:
+          CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          test -n "$CORE_FETCH_TOKEN"
+          authorization="$(printf 'x-access-token:%s' "$CORE_FETCH_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$authorization"
+          unset CORE_FETCH_TOKEN
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=http.https://github.com/TogetherWeOwn/riaklo.git.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $authorization" \
+            GIT_TERMINAL_PROMPT=0 \
+            git clone --quiet --mirror https://github.com/TogetherWeOwn/riaklo.git "$RUNNER_TEMP/riaklo.git"
+          tar -czf "$RUNNER_TEMP/riaklo-mirror.tar.gz" -C "$RUNNER_TEMP" riaklo.git
+
+      - name: Upload the mirror
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: riaklo-mirror
+          path: ${{ runner.temp }}/riaklo-mirror.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  # Lint and the build each get a runner so they run side by side.
+  # Lint always runs: it checks every file, docs included. The `Check` job at the
+  # end of this file passes only when every other job passes or was skipped by `changes`.
+  lint:
+    name: Lint
+    needs: core_mirror
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Reject repository-owned PR assets
+        run: |
+          files="$(git ls-files .github/pr-assets)"
+          if test -n "$files"; then
+            printf 'PR evidence must be uploaded to GitHub, not committed:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      # The release scripts and the workflow safety rules are tested like any code
+      # (the template repo runs the same node --test over .github/scripts in its Test job).
+      - name: Test workflow scripts
+        run: |
+          node --test .github/scripts/*.test.cjs
+          PYTHONPATH=.github/scripts python3 -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      # The Workers only build for wasm32, so lint that target.
+      - name: Check lints
+        run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+
+  build:
+    name: Build and Typecheck
+    needs: [changes, core_mirror]
+    if: ${{ !cancelled() && needs.core_mirror.result == 'success' && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck
+        id: typecheck
+        if: ${{ !cancelled() && needs.changes.outputs.typecheck != 'false' }}
+        timeout-minutes: 5
+        run: cargo check --locked --target wasm32-unknown-unknown
+
+      - name: Build
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+        run: cargo build --locked --target wasm32-unknown-unknown
+
+  test:
+    name: Test
+    needs: [changes, core_mirror]
+    if: ${{ !cancelled() && needs.core_mirror.result == 'success' && needs.changes.outputs.test != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Test
+        run: cargo test --locked
+
+  # The SvelteKit app, the reliability Worker and the release bundle. Builds the
+  # same bundle the release workflow deploys (scripts/build-release-bundle.sh) and
+  # dry-runs it, then runs the Worker-level tests against it.
+  web:
+    name: Web
+    needs: [changes, core_mirror]
+    if: ${{ !cancelled() && needs.core_mirror.result == 'success' && (needs.changes.outputs.build != 'false' || needs.changes.outputs.test != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust and the web app
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          web: "true"
+
+      # The grid model tests run before svelte-check, as in the old CI.
+      - name: Test the sheet model
+        working-directory: web
+        run: node --test tests/sheet.test.ts
+
+      - name: Typecheck the web app
+        working-directory: web
+        run: npm run check
+
+      - name: Test the reliability Worker
+        working-directory: web
+        run: |
+          node --test ../workers/reliability/reliability.test.ts
+          npx --no-install wrangler deploy --config ../workers/reliability/wrangler.toml --env production --dry-run --outdir "$RUNNER_TEMP/reliability-worker"
+
+      - name: Build and dry-run the release bundle
+        run: bash scripts/build-release-bundle.sh "$RUNNER_TEMP/sheets-release"
+
+      - name: Test the Workers
+        working-directory: web
+        run: |
+          web="$RUNNER_TEMP/sheets-release/web-worker"
+          RELIABILITY_WEB_BUNDLE="$web" node --test tests/reliability.test.mjs
+          # API failure logs carry request IDs and fixed causes.
+          node --test tests/api-errors.test.mjs
+          node --test tests/support.test.mjs
+          # Sheet permissions with D1 and synthetic services.
+          SHEETS_WEB_BUNDLE="$web" node --test tests/permissions.test.mjs
+          # The 1,000-sheet history and open latency budget.
+          SHEETS_WEB_BUNDLE="$web" node --test tests/read-latency.test.mjs
+
+      - name: Upload the release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sheets-release-worker
+          path: ${{ runner.temp }}/sheets-release/sheets-release.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  # WCAG 2.2 AA, keyboard editing and the mobile performance budget, in Chromium,
+  # against the exact bundle the Web job built.
+  axe:
+    name: Accessibility
+    needs: [core_mirror, web]
+    if: ${{ !cancelled() && needs.web.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust and the web app
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          web: "true"
+
+      - name: Download the release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sheets-release-worker
+          path: ${{ runner.temp }}/sheets-a11y
+
+      - name: Install Chromium
+        working-directory: web
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Check accessibility and mobile vitals
+        working-directory: web
+        env:
+          A11Y_SHA: ${{ github.sha }}
+        run: |
+          bundle="$RUNNER_TEMP/sheets-a11y"
+          tar -xzf "$bundle/sheets-release.tar.gz" -C "$bundle"
+          export A11Y_BUNDLE="$bundle/web" A11Y_ASSETS="$bundle/assets" A11Y_API="$bundle/api" A11Y_MIGRATIONS="$bundle/migrations"
+          npm run test:a11y
+          npm run test:vitals
+
+  # Branch protection requires this job by its name, `Check`. It fails when any
+  # other job fails, is cancelled, or is skipped without a reason, so splitting
+  # or resharding jobs needs no ruleset change. Add every new job to `needs`.
+  # `always()` rather than `!cancelled()`: a skipped job reports success to
+  # branch protection, so a cancelled run must still produce a failing check.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs:
+      [
+        changes,
+        core_mirror,
+        lint,
+        build,
+        test,
+        web,
+        axe,
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # A job may skip only when `changes` said every gate it represents was
+          # not needed. Gates are keyed by job name, except merged Build and the web jobs.
+          echo "$RESULTS" | jq -e '.changes.outputs as $gates
+            | {build: ["build", "typecheck"], web: ["build", "test"], axe: ["build", "test"]} as $renamed
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
