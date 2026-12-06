@@ -44,9 +44,9 @@ body:
       label: Steps to reproduce
       description: Provide a minimal, deterministic repro.
       placeholder: |
-1. Sign in to sheets.riaklo.com
-2. Open a sheet and enter =SUM(A1:A3) in B1
-3. Reload after the save confirmation
+        1. Sign in to sheets.riaklo.com
+        2. Open a sheet and enter =SUM(A1:A3) in B1
+        3. Reload after the save confirmation
     validations:
       required: true
 
