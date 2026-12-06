@@ -1,3 +1,12 @@
 # Architecture
 
-TODO(owner): durable decisions, trust boundaries, and boundaries code must respect.
+- **Web Worker** (`web/`, SvelteKit): the grid and sheet pages. It is the only public entry.
+- **API Worker** (`workers/api/`, Rust, D1): sheets and their revisions. It is private and trusts only the web Worker's binding.
+- **Formulas** (`crates/formulas/`): parsing, evaluation, and CSV import and export.
+- **Uptime watch** (`workers/reliability/`).
+- Accounts, billing, entitlements and the shell come from the core repo, pinned by tag and commit.
+
+## Durable decisions
+
+- The head advances only on the expected revision, so two editors never overwrite each other silently, and a failed write leaves the last confirmed sheet readable.
+- Formulas evaluate in one place, `crates/formulas`, so the grid and exports agree.

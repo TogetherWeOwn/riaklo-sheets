@@ -1,6 +1,10 @@
 # Riaklo Sheets docs
 
-TODO(owner): user-facing index: one section per feature guide, as bullet links.
+## Using Riaklo Sheets
+
+- [What Riaklo Sheets is](./user/README.md)
+- [Getting started](./user/install.md)
+- [FAQ](./user/faq.md)
 
 ---
 
