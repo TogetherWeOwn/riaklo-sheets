@@ -2,6 +2,16 @@
 
 Riaklo Sheets is the spreadsheet app of the Riaklo suite (sheets.riaklo.com). `web/` is the SvelteKit app that runs as the public web Worker; `workers/api/` is the private Rust sheet API Worker it reaches through a service binding; `crates/formulas/` holds formula parsing, evaluation and CSV import and export; `workers/reliability/` is the scheduled uptime watch. Accounts, billing, entitlements and the shared web shell come from TogetherWeOwn/riaklo, pinned by tag (Rust) and commit (web).
 
+## Production facts
+
+- **Deploy path:** every merge to `main` deploys production with no approval, staging or schedule in front of it; `workflow_dispatch` redeploys `main`. [`.github/workflows/deploy-production.yml:63`] `github.ref == 'refs/heads/main'`
+- **One deploy at a time:** a running deploy is never cancelled and a newer merge waits behind it. [`.github/workflows/deploy-production.yml:70`] `cancel-in-progress: false`
+- **Deadline:** a deploy that runs past 15 minutes fails. [`.github/workflows/deploy-production.yml:65`] `timeout-minutes: 15`
+- **Dormant until cleared:** the deploy refuses to ship unless both launch flags are `true`, so while production is dormant every merge's deploy fails at this check. [`.github/scripts/deploy_sheets.py:178`] `os.environ.get("SHEETS_PRODUCTION_LIVE") != "true"`
+- **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
+- **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `node .github/scripts/check-migrations.cjs`
+- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-sheetspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:188`] `--site-key "sheetspr$PR_NUMBER"`
+
 ## What makes Riaklo Sheets special?
 
 - Never lose a confirmed save: the D1 head only advances on the expected revision, and a failed write leaves the previous confirmed sheet readable.
@@ -30,7 +40,8 @@ Say member for a signed-in Riaklo account holder and operator for staff using op
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. A save writes an immutable Kofra object first and advances the D1 head only when the expected revision matches. Never update a sheet body in place.
-2. Production is dormant until the protected `production` environment sets `SHEETS_PRODUCTION_LIVE=true` and `SHEETS_CORE_PROD_LIVE=true`. Do not switch either on from a branch or a test.
+2. Production is dormant until the `production` environment sets `SHEETS_PRODUCTION_LIVE=true` and `SHEETS_CORE_PROD_LIVE=true`; until then every deploy stops at that check. Do not switch either on from a branch or a test.
+1. Merging to `main` deploys production at once. Ship a D1 migration as add-only first and drop or rename in a later release (`-- contract: <release>`); there is no staging step to catch a bad one. Fix forward or merge a revert.
 3. Test sites live on workers.dev with hyphen-free `sheets`-prefixed lane keys and synthetic members only; the hourly sweep deletes them.
 4. `REVISION_COMPACTION_ENABLED` and `REVISION_BYTES_ENABLED` stay `false` in the checked-in profiles; `deploy_sheets.py` refuses a bundle that turns them on.
 
@@ -91,7 +102,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 - `crates/formulas/`: formula parsing and evaluation, and CSV import and export.
 - `workers/reliability/`: scheduled uptime and 5xx watch.
 - `scripts/`: release bundle build and deploy.
-- `.github/scripts/`: deploy and test-site sweep tools used by the release workflow.
+- `.github/scripts/`: production deploy, preview and test-site sweep tools, and the migration check.
 
 ### Internal docs by area
 

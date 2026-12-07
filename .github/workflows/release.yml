@@ -25,6 +25,10 @@ on:
         required: false
         type: string
 
+# A release only tags a commit that is already live: every merge to main deploys
+# production (deploy-production.yml), and these tags and GitHub releases record
+# what that deploy shipped.
+#
 # Serialize nightlies (scheduled and manual) so overlapping runs cannot build
 # the same commit twice or publish out of order. Stable tag releases get their
 # own group so a nightly never blocks them. Running publishers are never
@@ -42,10 +46,9 @@ permissions:
   id-token: none
 
 jobs:
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
-  # published nightly, so stable only ever ships a build that nightly users
-  # have already run. Scheduled runs also decide here whether a nightly is due.
+  # Picks the commit every later job tags. Nightlies and tag pushes tag the
+  # triggering commit. Manual stable releases tag the commit of the latest
+  # published nightly. Scheduled runs also decide here whether a nightly is due.
   # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
   # job needs this one, so a skip here skips the whole run.
   resolve_commit:
@@ -73,8 +76,10 @@ jobs:
           retries: 3
           script: |
             const {
+              assertCommitIsLive,
               assertCommitOnDefaultBranch,
               assertReleaseSource,
+              isCommitLive,
               shouldReleaseNightly,
               resolveLatestNightlyCommit,
             } = require('./.github/scripts/check-nightly-release.cjs');
@@ -89,15 +94,18 @@ jobs:
             await assertReleaseSource({ github, context, releaseChannel });
 
             if (context.eventName === 'schedule') {
-              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
+              // A commit whose production deploy has not finished is tagged by the next nightly.
+              const live = await isCommitLive({ github, context, sha: context.sha });
+              core.setOutput('has_changes', live && await shouldReleaseNightly({ github, context, core }));
               core.setOutput('ref', context.sha);
             } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
               const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
               await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+              core.notice(`Stable release tags ${sha}, the commit of ${tag}.`);
               core.setOutput('ref', sha);
               core.setOutput('nightly_version', version);
             } else {
+              if (releaseChannel !== 'preview') await assertCommitIsLive({ github, context, sha: context.sha });
               core.setOutput('ref', context.sha);
             }
 
@@ -200,179 +208,11 @@ jobs:
             --current-tag "${{ steps.release_meta.outputs.tag }}" \
             --github-output
 
-  # The Rust API and the web app pin suite-core, kofra-s3 and suite-web-shell from
-  # the private TogetherWeOwn/riaklo repository. This job alone holds the read-only
-  # core app token: it mirrors that repository and hands the mirror to the jobs
-  # that build, so no job that runs project code ever holds a GitHub token.
-  core_mirror:
-    name: Shared core mirror
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Mint shared core read token
-        id: core-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
-          owner: TogetherWeOwn
-          repositories: riaklo
-          permission-contents: read
-
-      - name: Mirror the shared core repository
-        env:
-          CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
-        run: |
-          test -n "$CORE_FETCH_TOKEN"
-          authorization="$(printf 'x-access-token:%s' "$CORE_FETCH_TOKEN" | base64 -w0)"
-          printf '::add-mask::%s\n' "$authorization"
-          unset CORE_FETCH_TOKEN
-          GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0=http.https://github.com/TogetherWeOwn/riaklo.git.extraHeader \
-            GIT_CONFIG_VALUE_0="Authorization: Basic $authorization" \
-            GIT_TERMINAL_PROMPT=0 \
-            git clone --quiet --mirror https://github.com/TogetherWeOwn/riaklo.git "$RUNNER_TEMP/riaklo.git"
-          tar -czf "$RUNNER_TEMP/riaklo-mirror.tar.gz" -C "$RUNNER_TEMP" riaklo.git
-
-      - name: Upload the mirror
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: riaklo-mirror
-          path: ${{ runner.temp }}/riaklo-mirror.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-
-  quality:
-    name: Release quality checks
-    needs: [preflight, core_mirror]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust
-        uses: ./.github/actions/setup-ci-deps
-
-      - name: Check
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
-
-  # Keep tests on their own runner, running the same commands as CI (test in
-  # ci.yml). Keep the two in sync.
-  test:
-    name: Release tests
-    needs: [preflight, core_mirror]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust
-        uses: ./.github/actions/setup-ci-deps
-
-      - name: Test
-        run: |
-          cargo test --locked
-
-
-  # A nightly is the staging deploy of the triggering commit. The tag and the GitHub
-  # prerelease below exist only after this job succeeds, so a failed deploy leaves
-  # no orphaned tag. $RELEASE_SHA is the commit to deploy; build the image from it
-  # once here and let production reuse that image.
-  deploy_staging:
-    name: Deploy to staging
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'nightly' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: staging
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust and the web app
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          web: "true"
-
-      - name: Align package versions to release version
-        run: node .github/scripts/set-release-version.cjs "${{ needs.preflight.outputs.package_version }}"
-
-      - name: Deploy to staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_TOKEN }}
-        run: bash scripts/release-deploy.sh staging
-
-  # A stable release deploys the exact commit of the latest published nightly (see
-  # resolve_commit), so production never runs a commit that did not run on staging.
-  # The `production` environment admits only main and v* tags. Promote the
-  # staging image by $RELEASE_SHA rather than building it again.
-  deploy_production:
-    name: Deploy to production
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: production
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust and the web app
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          web: "true"
-
-      - name: Align package versions to release version
-        run: node .github/scripts/set-release-version.cjs "${{ needs.preflight.outputs.package_version }}"
-
-      - name: Deploy to production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_TOKEN }}
-          SHEETS_PRODUCTION_D1_ID: ${{ vars.SHEETS_PRODUCTION_D1_ID }}
-          SHEETS_PRODUCTION_LIVE: ${{ vars.SHEETS_PRODUCTION_LIVE }}
-          SHEETS_CORE_PROD_LIVE: ${{ vars.SHEETS_CORE_PROD_LIVE }}
-        run: bash scripts/release-deploy.sh production
-
-  # Tags and publishes the release record last, after the deploy it describes.
   # A service has no assets; the release is the tag and its notes.
   release:
     name: Publish GitHub Release
-    needs: [preflight, quality, test, deploy_staging, deploy_production]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') && (needs.deploy_production.result == 'success' || needs.deploy_production.result == 'skipped') }}
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

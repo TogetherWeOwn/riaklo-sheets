@@ -3,8 +3,9 @@ name: Test site sweep
 # Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
 # deleted automatically. Deletes each `ts-riaklo-sheets<slug>` Worker with its D1, R2,
 # queues, KV and Hyperdrive after 24 h idle or 72 h since creation. Sheets
-# row slugs share the account and project prefix with core. The nightly staging
-# deploy cleans up its own site; this catches interrupted runs.
+# row slugs share the account and project prefix with core. Previews
+# (`ts-riaklo-sheetspr<n>`) are deleted by preview-cleanup.yml; this catches
+# interrupted runs and previews nobody pushed to for a day.
 
 on:
   pull_request:
