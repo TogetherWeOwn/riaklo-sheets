@@ -12,11 +12,11 @@ in their area.
 
 ## The model in one paragraph
 
-TODO(owner): who is trusted, what each boundary protects, and what is out of scope.
+Sheets's web Worker (`web/`) is the only public entry. It trusts a member session in the `__Host-sheet-session` cookie, encrypted with `SHEETS_COOKIE_KEY` after sign-in at the Riaklo core issuer as the `CORE_CLIENT_ID` app and rechecked through the core binding; the Cloudflare account; and the GitHub environment secrets. The API Worker (`workers/api/`) has no public route and trusts only the web Worker's service binding. It keys every record to the signed-in member and alone holds the Kofra credentials, so the browser never holds a storage credential. A member reads and changes only their own sheets, and the head advances only on the expected revision, so a write never silently overwrites another. Entitlements come from the core API, and account closures arrive from core with `ACCOUNT_CLOSURE_CONSUMER_KEY`. Out of scope: the Riaklo core repository's sign-in, accounts and billing, Kofra storage itself, Stripe's and Cloudflare's own platforms, and findings that need a stolen session cookie or key.
 
 ## How to audit and triage
 
-- Name the precondition first. TODO(owner): which actors the report assumes.
+- Name the precondition first: an anonymous visitor, a signed-in member, or the core API.
 - Read tests and comments beside the code before calling a behaviour a defect.
   They show author intent and are evidence, not a decision: a test can pin a
   behaviour nobody chose, and a comment can be stale. Only this file and the
