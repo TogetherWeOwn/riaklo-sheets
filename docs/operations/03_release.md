@@ -9,7 +9,7 @@ How Riaklo Sheets ships. Every merge to `main` deploys production; release tags 
 - **Migrations** run in the deploy, so a migration must leave the release that is still running working. Add first, remove later: a PR that drops or renames a table or column, or adds a `NOT NULL` column without a `DEFAULT`, fails the `Migrations` check. Remove something only in a release after the one that stopped using it, and say so with `-- contract: <that release>` in the migration.
 - **Launch flags** stay off until they are cleared: `deploy_sheets.py production` refuses to deploy unless the production environment sets `SHEETS_PRODUCTION_LIVE` and `SHEETS_CORE_PROD_LIVE` to `true`. While either is `false`, each merge's deploy fails at that check before anything ships.
 - **After a deploy**, watch errors and health. Fix forward, or merge a revert. `workflow_dispatch` on `main` redeploys the current commit, for example after changing a variable or secret.
-- **Environments.** `production` admits only `main` and has no reviewers or wait timer. `staging` holds the workers.dev test-site credentials and admits only `main`; previews deploy from main's workflow, and a PR's code only runs in CI, which has no secrets.
+- **Environments.** `production` admits only `main` and has no reviewers or wait timer. `staging` holds the workers.dev test-site credentials and admits only `main`; previews deploy from main's workflow, so a PR's code runs only in CI (no deploy secrets) and, as a built Worker, on its own preview site, never with the staging credentials.
 
 ## Previews
 

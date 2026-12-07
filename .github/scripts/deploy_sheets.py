@@ -135,6 +135,12 @@ def stage(web, api, sha, key, beacon_token, keep=False):
     web["name"], api["name"] = f"{prefix}-web", f"{prefix}-api"
     origin = f"https://{web['name']}.{subdomain}.workers.dev"
     web["workers_dev"] = True
+    # A test site, and with previews a PR's own Worker, must not write to production's
+    # dataset or spend its sign-in rate limit.
+    for dataset in web.get("analytics_engine_datasets", []):
+        dataset["dataset"] = "sheets_test_requests"
+    for limit in web.get("ratelimits", []):
+        limit["namespace_id"] = "21400"
     web["vars"]["SHEETS_ORIGIN"] = origin
     web["services"][0]["service"] = api["name"]
     api.pop("triggers", None)
