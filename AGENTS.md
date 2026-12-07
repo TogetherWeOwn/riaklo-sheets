@@ -19,7 +19,7 @@ Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to ho
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-Of note: Most Riaklo Sheets changes come from AI agents running in T3 Code on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. Accounts, billing, entitlements and the shell are decided in TogetherWeOwn/riaklo; change them there first, then move the pin here. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
+Of note: Most Riaklo Sheets changes come from AI agents running on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. Accounts, billing, entitlements and the shell are decided in TogetherWeOwn/riaklo; change them there first, then move the pin here. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
 
 ## Terminology
 
