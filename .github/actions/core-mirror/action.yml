@@ -1,0 +1,33 @@
+name: Use the shared core mirror
+description: >-
+  Point git, Cargo and npm at the read-only TogetherWeOwn/riaklo mirror made by the
+  `core_mirror` job, so project code builds without any GitHub token in its job.
+runs:
+  using: composite
+  steps:
+    - name: Download the shared core mirror
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: riaklo-mirror
+        path: ${{ runner.temp }}/riaklo-mirror
+
+    # Cargo.toml pins suite-core and kofra-s3 by tag and web/package-lock.json pins
+    # suite-web-shell by commit, both from the private core repository. Every URL form
+    # they use is rewritten to the local bare mirror.
+    - name: Rewrite core URLs to the mirror
+      shell: bash
+      run: |
+        mirror="$RUNNER_TEMP/riaklo-mirror/riaklo.git"
+        tar -xzf "$RUNNER_TEMP/riaklo-mirror/riaklo-mirror.tar.gz" -C "$RUNNER_TEMP/riaklo-mirror"
+        test -d "$mirror"
+        {
+          echo "GIT_CONFIG_COUNT=3"
+          echo "GIT_CONFIG_KEY_0=url.file://$mirror.insteadOf"
+          echo "GIT_CONFIG_VALUE_0=https://github.com/TogetherWeOwn/riaklo.git"
+          echo "GIT_CONFIG_KEY_1=url.file://$mirror.insteadOf"
+          echo "GIT_CONFIG_VALUE_1=ssh://git@github.com/TogetherWeOwn/riaklo.git"
+          echo "GIT_CONFIG_KEY_2=url.file://$mirror.insteadOf"
+          echo "GIT_CONFIG_VALUE_2=git+ssh://git@github.com/TogetherWeOwn/riaklo.git"
+          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true"
+          echo "GIT_TERMINAL_PROMPT=0"
+        } >> "$GITHUB_ENV"
