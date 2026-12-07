@@ -1,4 +1,4 @@
-"""Publish the checked Sheets bundle through the release workflow."""
+"""Publish the checked Sheets bundle to production or to a workers.dev test site."""
 
 import argparse
 from contextlib import ExitStack
@@ -126,7 +126,7 @@ def delete_resource(path):
     cloudflare("DELETE", path, statuses=(200, 204, 404))
 
 
-def stage(web, api, sha, key, beacon_token):
+def stage(web, api, sha, key, beacon_token, keep=False):
     prefix = f"ts-riaklo-{key}"
     _, host = cloudflare("GET", "workers/subdomain")
     subdomain = host["subdomain"]
@@ -135,6 +135,12 @@ def stage(web, api, sha, key, beacon_token):
     web["name"], api["name"] = f"{prefix}-web", f"{prefix}-api"
     origin = f"https://{web['name']}.{subdomain}.workers.dev"
     web["workers_dev"] = True
+    # A test site, and with previews a PR's own Worker, must not write to production's
+    # dataset or spend its sign-in rate limit.
+    for dataset in web.get("analytics_engine_datasets", []):
+        dataset["dataset"] = "sheets_test_requests"
+    for limit in web.get("ratelimits", []):
+        limit["namespace_id"] = "21400"
     web["vars"]["SHEETS_ORIGIN"] = origin
     web["services"][0]["service"] = api["name"]
     api.pop("triggers", None)
@@ -153,6 +159,13 @@ def stage(web, api, sha, key, beacon_token):
             cleanup.callback(delete_resource, path)
         migrate_and_deploy(web, api, beacon_token)
         smoke(origin, sha, beacon_token)
+        if keep:
+            # A failure above still deletes the partial site; a PR preview stays up
+            # until its cleanup workflow removes it.
+            cleanup.pop_all()
+            with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as output:
+                output.write(f"web_url={origin}\n")
+            return
     for path in (database_path, *(f"{path}/settings" for path in worker_paths)):
         status, _ = cloudflare("GET", path, statuses=(200, 404))
         if status != 404:
@@ -161,19 +174,18 @@ def stage(web, api, sha, key, beacon_token):
 
 
 def production(web, api, sha, beacon_token):
-    # The release workflow runs from main (dispatched) or from a pushed stable tag,
-    # and checks out RELEASE_SHA: the commit the latest nightly shipped.
+    # Only the production workflow, running main's own commit, may deploy production.
     ref = os.environ.get("GITHUB_REF", "")
-    workflow = os.environ.get("GITHUB_REPOSITORY", "") + f"/.github/workflows/release.yml@{ref}"
+    workflow = os.environ.get("GITHUB_REPOSITORY", "") + f"/.github/workflows/deploy-production.yml@{ref}"
     if (
-        (ref != "refs/heads/main" and not re.fullmatch(r"refs/tags/v\d+\.\d+\.\d+", ref))
+        ref != "refs/heads/main"
         or os.environ.get("GITHUB_WORKFLOW_REF") != workflow
-        or os.environ.get("RELEASE_SHA") != sha
+        or os.environ.get("GITHUB_SHA") != sha
         or os.environ.get("SHEETS_PRODUCTION_LIVE") != "true"
         or os.environ.get("SHEETS_CORE_PROD_LIVE") != "true"
         or not beacon_token
     ):
-        raise RuntimeError("Production requires the protected release workflow, launch flags and Web Analytics token")
+        raise RuntimeError("Production requires the deploy-production workflow, launch flags and Web Analytics token")
     origin = web["vars"]["SHEETS_ORIGIN"]
     domain = urlsplit(origin).hostname
     if not domain or not re.fullmatch(r"[a-z0-9.-]+", domain) or origin != f"https://{domain}":
@@ -194,8 +206,14 @@ def main():
     parser.add_argument("target", choices=("test", "production", "dry-run"))
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--site-key", default="sheetsprodpipe")
+    parser.add_argument("--keep", action="store_true", help="leave the test site up after the smoke passes")
+    parser.add_argument("--sha", help="revision the test site reports, for a bundle built from another commit")
     args = parser.parse_args()
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if (args.keep or args.sha) and args.target != "test":
+        parser.error("--keep and --sha apply to the test target only")
+    if args.sha and not re.fullmatch(r"[0-9a-f]{40}", args.sha):
+        parser.error("--sha must be a full commit SHA")
+    sha = args.sha or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     web, api = configs(args.bundle.resolve(), sha)
     if args.target == "dry-run":
         api["d1_databases"][0]["database_id"] = "00000000-0000-0000-0000-000000000000"
@@ -208,7 +226,7 @@ def main():
     if args.target == "test":
         if not re.fullmatch(r"sheets[a-z0-9]{1,24}", args.site_key):
             parser.error("The test site requires a Sheets-prefixed row slug")
-        stage(web, api, sha, args.site_key, token or secrets.token_hex(16))
+        stage(web, api, sha, args.site_key, token or secrets.token_hex(16), args.keep)
     else:
         production(web, api, sha, token)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Sheets release bundle that CI checks and the release workflow deploys:
+# Builds the Sheets release bundle that CI checks and the production and preview deploys ship:
 # the Rust API Worker, the SvelteKit web Worker and its assets, and the D1
 # migrations, then dry-runs it with .github/scripts/deploy_sheets.py.
 # Usage: scripts/build-release-bundle.sh <output-dir>

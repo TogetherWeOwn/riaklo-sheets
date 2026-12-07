@@ -1,0 +1,109 @@
+name: Deploy production
+
+on:
+  push:
+    branches:
+      - main
+  # Redeploys main after a variable or secret change, or redeploys the commit
+  # to roll back once the revert is on main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: none
+
+jobs:
+  # The Rust API and the web app pin suite-core, kofra-s3 and suite-web-shell from
+  # the private TogetherWeOwn/riaklo repository. This job alone holds the read-only
+  # core app token: it mirrors that repository and hands the mirror to the job
+  # that builds, so no job that runs project code ever holds a GitHub token.
+  core_mirror:
+    name: Shared core mirror
+    if: github.repository == 'TogetherWeOwn/riaklo-sheets' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Mint shared core read token
+        id: core-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
+          owner: TogetherWeOwn
+          repositories: riaklo
+          permission-contents: read
+
+      - name: Mirror the shared core repository
+        env:
+          CORE_FETCH_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          test -n "$CORE_FETCH_TOKEN"
+          authorization="$(printf 'x-access-token:%s' "$CORE_FETCH_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$authorization"
+          unset CORE_FETCH_TOKEN
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=http.https://github.com/TogetherWeOwn/riaklo.git.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $authorization" \
+            GIT_TERMINAL_PROMPT=0 \
+            git clone --quiet --mirror https://github.com/TogetherWeOwn/riaklo.git "$RUNNER_TEMP/riaklo.git"
+          tar -czf "$RUNNER_TEMP/riaklo-mirror.tar.gz" -C "$RUNNER_TEMP" riaklo.git
+
+      - name: Upload the mirror
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: riaklo-mirror
+          path: ${{ runner.temp }}/riaklo-mirror.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy_production:
+    name: Deploy production
+    needs: [core_mirror]
+    # A manual run from another branch would deploy that branch to production.
+    if: github.repository == 'TogetherWeOwn/riaklo-sheets' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    # Job-level so that a run the `if` skips, such as a manual run from another
+    # branch, never takes the group's pending slot from a queued main deploy.
+    concurrency:
+      group: riaklo-sheets-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust and the web app
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          web: "true"
+
+      - name: Deploy production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_TOKEN }}
+          SHEETS_PRODUCTION_D1_ID: ${{ vars.SHEETS_PRODUCTION_D1_ID }}
+          SHEETS_PRODUCTION_LIVE: ${{ vars.SHEETS_PRODUCTION_LIVE }}
+          SHEETS_CORE_PROD_LIVE: ${{ vars.SHEETS_CORE_PROD_LIVE }}
+        run: bash scripts/release-deploy.sh
+
+      - name: Publish deploy commit status
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: "success",
+              context: "deploy / production",
+              description: "Production deploy completed.",
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });

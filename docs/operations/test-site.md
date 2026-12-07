@@ -35,7 +35,7 @@ CSV import replaces the editable grid and requires a save to publish it. The edi
 
 Run `cargo run --locked -p sheet-formulas --release --example csv_import_p95` to measure the Rust import. It uses 100 measured iterations after ten warmups with 10,000 rows of synthetic UTF-8 data, quoted commas, escaped quotes, and embedded CRLF. The budget is 100 ms p95 for parsing to a grid in the optimized native build.
 
-CI and the release workflow mint a short-lived GitHub App token scoped to contents read on the shared core repository in one `core_mirror` job, which mirrors that repository for the jobs that build. No job that runs project code holds the token. Configure `CORE_APP_CLIENT_ID` and `CORE_APP_PRIVATE_KEY` as Actions secrets.
+CI, previews and the production deploy mint a short-lived GitHub App token scoped to contents read on the shared core repository in one `core_mirror` job, which mirrors that repository for the jobs that build. No job that runs project code holds the token. Configure `CORE_APP_CLIENT_ID` and `CORE_APP_PRIVATE_KEY` as Actions secrets.
 
 ## Permission matrix
 
