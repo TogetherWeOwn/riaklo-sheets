@@ -51,13 +51,12 @@ async function download(page) {
   assert.match(await readFile(await (await file).path(), 'utf8'), /Synthetic data/);
 }
 
-// JS budget raised 500 bytes for grid arithmetic formulas (=B2*C2), PR #42.
 const journeys = [
-  { name: 'Public home', path: '/', signedIn: false, js: 125_500, act: skipToContent },
+  { name: 'Public home', path: '/', signedIn: false, js: 125_000, act: skipToContent },
   { name: 'Public export help', path: '/support/export', signedIn: false, js: 0, act: skipToContent },
-  { name: 'Editor open', path: '/', signedIn: true, js: 125_500, act: openEditor },
-  { name: 'Edit/save', path: '/', signedIn: true, js: 125_500, act: editAndSave },
-  { name: 'Export', path: '/', signedIn: true, js: 125_500, act: download }
+  { name: 'Editor open', path: '/', signedIn: true, js: 125_000, act: openEditor },
+  { name: 'Edit/save', path: '/', signedIn: true, js: 125_000, act: editAndSave },
+  { name: 'Export', path: '/', signedIn: true, js: 125_000, act: download }
 ];
 
 async function skipToContent(page) {
