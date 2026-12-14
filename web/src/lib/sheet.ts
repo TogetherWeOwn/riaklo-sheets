@@ -46,76 +46,145 @@ export function parseSheet(body: string): Sheet | null {
   }
 }
 
-type CellError = '#FORMULA!' | '#REF!' | '#DIV/0!' | '#CYCLE!' | '#NUM!';
+type CellError = '#FORMULA!' | '#REF!' | '#DIV/0!' | '#CYCLE!' | '#NUM!' | '#VALUE!';
 type Value = string | number | { error: CellError };
-type Operation = 'SUM' | 'AVERAGE' | 'MIN' | 'MAX' | 'COUNT';
-type Argument = number | string;
-type Formula = { operation?: Operation; arguments: Argument[] };
+type Values = Map<string, Value>;
+// A compiled expression throws a CellError. `key` marks a bare cell reference.
+type Run = ((values: Values) => number) & { key?: string };
+type Formula = { run: (values: Values) => Value; references: Set<string>; size: number };
 const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+// Numbers, names, then any other single character: operators, or text that fails to parse.
+const tokenPattern = /(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[A-Z_]\w*|\S/g;
+const maxNesting = 64;
+const total = (numbers: number[]) => numbers.reduce((sum, value) => sum + value, 0);
+const extreme = (pick: (left: number, right: number) => number) => (numbers: number[]) =>
+  numbers.reduce((best, value) => pick(best, value), numbers[0] ?? 0);
+const operations: Record<string, (numbers: number[]) => number> = {
+  SUM: total,
+  AVERAGE: (numbers) => numbers.length ? total(numbers) / numbers.length : fail('#DIV/0!'),
+  MIN: extreme(Math.min),
+  MAX: extreme(Math.max),
+  COUNT: (numbers) => numbers.length
+};
+const arithmetic: Record<string, (left: number, right: number) => number> = {
+  '+': (left, right) => left + right,
+  '-': (left, right) => left - right,
+  '*': (left, right) => left * right,
+  '/': (left, right) => right ? left / right : fail('#DIV/0!')
+};
 
-function formula(source: string, sheet: Sheet, budget: number): Formula | CellError {
-  const expression = source.slice(1).trim().toUpperCase();
-  if (addressPattern.test(expression)) {
-    if (!coordinates(expression, sheet)) return '#REF!';
-    return budget ? { arguments: [expression] } : '#NUM!';
-  }
-  const call = /^(SUM|AVERAGE|MIN|MAX|COUNT)\s*\(([^()]*)\)$/.exec(expression);
-  if (!call) return '#FORMULA!';
-  const args: Argument[] = [];
-  for (const argument of call[2].split(',')) {
-    if (args.length >= budget) return '#NUM!';
-    const token = argument.trim();
-    if (numeric.test(token)) {
-      const value = Number(token);
-      if (!Number.isFinite(value)) return '#NUM!';
-      args.push(value);
-      continue;
-    }
-    const bounds = token.split(':').map((part) => part.trim());
-    if (bounds.length > 2 || bounds.some((part) => !addressPattern.test(part))) return '#FORMULA!';
-    const first = coordinates(bounds[0], sheet);
-    const last = coordinates(bounds.at(-1)!, sheet);
-    if (!first || !last) return '#REF!';
-    const size = (Math.abs(first.row - last.row) + 1) * (Math.abs(first.column - last.column) + 1);
-    if (args.length + size > budget) return '#NUM!';
-    for (let row = Math.min(first.row, last.row); row <= Math.max(first.row, last.row); row++) {
-      for (let column = Math.min(first.column, last.column); column <= Math.max(first.column, last.column); column++) {
-        args.push(address(row, column));
-      }
-    }
-  }
-  return { operation: call[1] as Operation, arguments: args };
+function fail(error: CellError): never {
+  throw error;
 }
 
-function compute(parsed: Formula, values: Map<string, Value>): Value {
-  if (!parsed.operation) {
-    const arg = parsed.arguments[0];
-    return typeof arg === 'number' ? arg : values.get(arg) ?? '';
+function attempt<T>(action: () => T): T | { error: CellError } {
+  try {
+    return action();
+  } catch (error) {
+    if (typeof error === 'string') return { error: error as CellError };
+    throw error;
   }
-  const numbers: number[] = [];
-  for (const arg of parsed.arguments) {
-    const value = typeof arg === 'number' ? arg : values.get(arg);
-    if (typeof value === 'object') return value;
-    if (typeof value === 'number') {
-      numbers.push(value);
-    } else if (value !== undefined && numeric.test(value.trim())) {
-      const number = Number(value);
-      if (Number.isFinite(number)) numbers.push(number);
+}
+
+function finite(value: number) {
+  return Number.isFinite(value) ? value : fail('#NUM!');
+}
+
+// Functions skip blank and text cells. Arithmetic reads blank as 0 and fails on text.
+function numbers(value: Value | undefined, arithmetic?: boolean): number[] {
+  if (typeof value === 'object') fail(value.error);
+  const text = String(value ?? '').trim();
+  const number = Number(text);
+  if (typeof value === 'number' || (numeric.test(text) && Number.isFinite(number))) return [number];
+  return !arithmetic ? [] : text ? fail('#VALUE!') : [0];
+}
+
+function formula(source: string, sheet: Sheet, budget: number): Formula {
+  const tokens = source.slice(1).toUpperCase().match(tokenPattern) ?? [];
+  const references = new Set<string>();
+  let at = 0;
+  let size = 0;
+  const take = (expected?: string) => {
+    const token = tokens[at++];
+    return token === undefined || (expected && token !== expected) ? fail('#FORMULA!') : token;
+  };
+  const count = (terms: number) => {
+    if ((size += terms) > budget) fail('#NUM!');
+  };
+  const reference = (name: string) => addressPattern.test(name)
+    ? coordinates(name, sheet) ?? fail('#REF!') : fail('#FORMULA!');
+
+  // Level 0 adds and subtracts, level 1 multiplies and divides; both associate left.
+  function sum(depth: number, level = 0): Run {
+    const next = () => level ? primary(depth) : sum(depth, 1);
+    let left = next();
+    while ((level ? '*/' : '+-').includes(tokens[at])) {
+      const apply = arithmetic[take()];
+      const prior = left;
+      const right = next();
+      left = (values) => finite(apply(prior(values), right(values)));
     }
+    return left;
   }
-  const sum = () => numbers.reduce((total, value) => total + value, 0);
-  let result: number;
-  switch (parsed.operation) {
-    case 'COUNT': result = numbers.length; break;
-    case 'MIN': result = numbers.reduce((min, value) => Math.min(min, value), numbers[0] ?? 0); break;
-    case 'MAX': result = numbers.reduce((max, value) => Math.max(max, value), numbers[0] ?? 0); break;
-    case 'SUM': result = sum(); break;
-    case 'AVERAGE':
-      if (!numbers.length) return { error: '#DIV/0!' };
-      result = sum() / numbers.length;
-      break;
+  function primary(depth: number): Run {
+    if (depth > maxNesting) fail('#FORMULA!');
+    const token = take();
+    if (token === '+') return primary(depth + 1);
+    if (token === '-') {
+      const operand = primary(depth + 1);
+      return (values) => -operand(values);
+    }
+    if (token === '(') {
+      const inner = sum(depth + 1);
+      take(')');
+      return inner;
+    }
+    if (/^[\d.]/.test(token)) {
+      const value = finite(Number(token));
+      count(1);
+      return () => value;
+    }
+    if (!/^[A-Z_]/.test(token)) fail('#FORMULA!');
+    if (tokens[at] === '(') {
+      const operation = Object.hasOwn(operations, token) ? operations[token] : fail('#FORMULA!');
+      const args: ((values: Values) => number[])[] = [];
+      do {
+        at++;
+        args.push(argument(depth + 1));
+      } while (tokens[at] === ',');
+      take(')');
+      return (values) => finite(operation(args.flatMap((arg) => arg(values))));
+    }
+    reference(token);
+    references.add(token);
+    count(1);
+    return Object.assign((values: Values) => numbers(values.get(token), true)[0], { key: token });
   }
-  return Number.isFinite(result) ? result : { error: '#NUM!' };
+  // A range is only meaningful as a function argument.
+  function argument(depth: number): (values: Values) => number[] {
+    if (tokens[at + 1] !== ':') {
+      const run = sum(depth);
+      const key = run.key;
+      return key ? (values) => numbers(values.get(key)) : (values) => [run(values)];
+    }
+    const first = reference(take());
+    take(':');
+    const last = reference(take());
+    const span = (from: number, to: number) =>
+      Array.from({ length: Math.abs(to - from) + 1 }, (_, index) => Math.min(from, to) + index);
+    const rows = span(first.row, last.row);
+    const columns = span(first.column, last.column);
+    count(rows.length * columns.length);
+    const keys = rows.flatMap((row) => columns.map((column) => address(row, column)));
+    for (const key of keys) references.add(key);
+    return (values) => keys.flatMap((key) => numbers(values.get(key)));
+  }
+
+  const root = sum(0);
+  if (at < tokens.length) fail('#FORMULA!');
+  const key = root.key;
+  // A formula that is a single reference shows the referenced cell as it is, text included.
+  return { run: key ? (values) => values.get(key) ?? '' : root, references, size };
 }
 
 export function evaluate(sheet: Sheet) {
@@ -128,10 +197,10 @@ export function evaluate(sheet: Sheet) {
       values.set(key, raw);
       continue;
     }
-    const parsed = formula(raw, sheet, Math.min(argumentBudget, maxRows * maxColumns));
-    if (typeof parsed === 'string') values.set(key, { error: parsed });
+    const parsed = attempt(() => formula(raw, sheet, Math.min(argumentBudget, maxRows * maxColumns)));
+    if ('error' in parsed) values.set(key, parsed);
     else {
-      argumentBudget -= parsed.arguments.length;
+      argumentBudget -= parsed.size;
       formulas.set(key, parsed);
     }
   }
@@ -142,21 +211,20 @@ export function evaluate(sheet: Sheet) {
   const pending = new Map<string, number>();
   const ready: string[] = [];
   for (const [key, parsed] of formulas) {
-    let dependencies: Set<string> | undefined;
-    for (const arg of parsed.arguments) {
-      if (typeof arg !== 'string' || !formulas.has(arg)) continue;
-      dependencies ??= new Set();
-      if (dependencies.has(arg)) continue;
-      dependencies.add(arg);
-      const followers = dependents.get(arg);
+    let dependencies = 0;
+    for (const reference of parsed.references) {
+      if (!formulas.has(reference)) continue;
+      dependencies++;
+      const followers = dependents.get(reference);
       if (followers) followers.push(key);
-      else dependents.set(arg, [key]);
+      else dependents.set(reference, [key]);
     }
-    if (dependencies) pending.set(key, dependencies.size);
+    if (dependencies) pending.set(key, dependencies);
     else ready.push(key);
   }
   for (const key of ready) {
-    values.set(key, compute(formulas.get(key)!, values));
+    const parsed = formulas.get(key)!;
+    values.set(key, attempt(() => parsed.run(values)));
     for (const follower of dependents.get(key) ?? []) {
       const remaining = pending.get(follower)! - 1;
       pending.set(follower, remaining);

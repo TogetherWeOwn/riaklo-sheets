@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { onMount, tick, untrack } from 'svelte';
+  import type { CsvError } from './csv';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from './pending-save';
   import {
     address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
@@ -28,7 +29,7 @@
   let active = $state('');
   let beforeEdit = '';
   let file = $state<File>();
-  let csvError = $state<{ message: string; requestId: string }>();
+  let csvError = $state<CsvError>();
   let gridStatus = $state('');
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
@@ -191,21 +192,6 @@
     gridStatus = `Column ${address(0, sheet.columns - 1)[0]} added.`;
   }
 
-  async function convert(operation: 'import' | 'export', input: BodyInit) {
-    const response = await fetch('/' + operation + sheetQuery, {
-      method: 'POST', headers: { accept: 'application/json' }, body: input
-    });
-    if (response.ok) return response;
-    const problem = await response.json().catch(() => null);
-    const problemId = problem && typeof problem === 'object' && 'requestId' in problem
-      && typeof problem.requestId === 'string' ? problem.requestId : requestId;
-    csvError = {
-      message: problem && typeof problem === 'object' && 'message' in problem
-        && typeof problem.message === 'string' ? problem.message : 'CSV conversion failed. Try again.',
-      requestId: response.headers.get('x-request-id') ?? problemId
-    };
-  }
-
   async function replaceFromCsv() {
     if (!file || readonly) return;
     const selectedFile = file;
@@ -213,17 +199,17 @@
     csvError = undefined;
     gridStatus = 'Importing CSV…';
     try {
-      const { maxCsvBytes, sheetFromRows } = await import('./csv');
+      const { convert, maxCsvBytes, sheetFromRows } = await import('./csv');
       if (selectedFile.size > maxCsvBytes) {
         csvError = { message: 'Choose a CSV file up to 1 MiB.', requestId };
         return;
       }
-      const response = await convert('import', selectedFile);
-      if (response) {
+      const response = await convert('/import' + sheetQuery, selectedFile, requestId);
+      if (response instanceof Response) {
         sheet = sheetFromRows(await response.json());
         showRows(0);
         gridStatus = 'CSV imported.';
-      }
+      } else csvError = response;
     } catch {
       csvError = { message: 'The CSV file could not be opened. Try again.', requestId };
     } finally {
@@ -238,19 +224,12 @@
     csvError = undefined;
     gridStatus = 'Preparing CSV…';
     try {
-      const { exportRows } = await import('./csv');
-      const response = await convert('export', JSON.stringify(exportRows(sheet)));
-      if (response) {
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'sheet.csv';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      const { convert, download, exportRows } = await import('./csv');
+      const response = await convert('/export' + sheetQuery, JSON.stringify(exportRows(sheet)), requestId);
+      if (response instanceof Response) {
+        download(await response.blob(), 'sheet.csv');
         gridStatus = 'CSV download started.';
-      }
+      } else csvError = response;
     } catch {
       csvError = { message: 'The CSV download could not be prepared. Try again.', requestId };
     } finally {
