@@ -28,3 +28,32 @@ export function exportRows(sheet: Sheet, trim = false): string[][] {
     Array.from({ length: columns }, (_, column) => cellText(values.get(address(row, column))))
   );
 }
+
+// The editor loads the rest of this module only when it imports or exports a CSV.
+export type CsvError = { message: string; requestId: string };
+
+export async function convert(path: string, body: BodyInit, requestId: string): Promise<Response | CsvError> {
+  const response = await fetch(path, { method: 'POST', headers: { accept: 'application/json' }, body });
+  if (response.ok) return response;
+  // A problem body may be any JSON value; only string fields are shown.
+  const problem = await response.json().catch(() => null) as Record<string, unknown> | null;
+  const field = (name: string) => {
+    const value = problem?.[name];
+    return typeof value === 'string' ? value : undefined;
+  };
+  return {
+    message: field('message') ?? 'CSV conversion failed. Try again.',
+    requestId: response.headers.get('x-request-id') ?? field('requestId') ?? requestId
+  };
+}
+
+export function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}

@@ -53,14 +53,17 @@ type Values = Map<string, Value>;
 type Run = ((values: Values) => number) & { key?: string };
 type Formula = { run: (values: Values) => Value; references: Set<string>; size: number };
 const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-const tokenPattern = /(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[A-Z_][A-Z0-9_]*|[-+*/(),:]|\S/g;
+// Numbers, names, then any other single character: operators, or text that fails to parse.
+const tokenPattern = /(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[A-Z_]\w*|\S/g;
 const maxNesting = 64;
 const total = (numbers: number[]) => numbers.reduce((sum, value) => sum + value, 0);
+const extreme = (pick: (left: number, right: number) => number) => (numbers: number[]) =>
+  numbers.reduce((best, value) => pick(best, value), numbers[0] ?? 0);
 const operations: Record<string, (numbers: number[]) => number> = {
   SUM: total,
   AVERAGE: (numbers) => numbers.length ? total(numbers) / numbers.length : fail('#DIV/0!'),
-  MIN: (numbers) => numbers.reduce((min, value) => Math.min(min, value), numbers[0] ?? 0),
-  MAX: (numbers) => numbers.reduce((max, value) => Math.max(max, value), numbers[0] ?? 0),
+  MIN: extreme(Math.min),
+  MAX: extreme(Math.max),
   COUNT: (numbers) => numbers.length
 };
 const arithmetic: Record<string, (left: number, right: number) => number> = {
@@ -113,7 +116,7 @@ function formula(source: string, sheet: Sheet, budget: number): Formula {
 
   // Level 0 adds and subtracts, level 1 multiplies and divides; both associate left.
   function sum(depth: number, level = 0): Run {
-    const next = () => level ? unary(depth) : sum(depth, 1);
+    const next = () => level ? primary(depth) : sum(depth, 1);
     let left = next();
     while ((level ? '*/' : '+-').includes(tokens[at])) {
       const apply = arithmetic[take()];
@@ -123,16 +126,14 @@ function formula(source: string, sheet: Sheet, budget: number): Formula {
     }
     return left;
   }
-  function unary(depth: number): Run {
-    if (depth > maxNesting) fail('#FORMULA!');
-    const sign = tokens[at];
-    if (sign !== '-' && sign !== '+') return primary(depth);
-    at++;
-    const operand = unary(depth + 1);
-    return sign === '+' ? operand : (values) => -operand(values);
-  }
   function primary(depth: number): Run {
+    if (depth > maxNesting) fail('#FORMULA!');
     const token = take();
+    if (token === '+') return primary(depth + 1);
+    if (token === '-') {
+      const operand = primary(depth + 1);
+      return (values) => -operand(values);
+    }
     if (token === '(') {
       const inner = sum(depth + 1);
       take(')');
@@ -146,12 +147,11 @@ function formula(source: string, sheet: Sheet, budget: number): Formula {
     if (!/^[A-Z_]/.test(token)) fail('#FORMULA!');
     if (tokens[at] === '(') {
       const operation = Object.hasOwn(operations, token) ? operations[token] : fail('#FORMULA!');
-      at++;
-      const args = [argument(depth + 1)];
-      while (tokens[at] === ',') {
+      const args: ((values: Values) => number[])[] = [];
+      do {
         at++;
         args.push(argument(depth + 1));
-      }
+      } while (tokens[at] === ',');
       take(')');
       return (values) => finite(operation(args.flatMap((arg) => arg(values))));
     }
@@ -170,13 +170,12 @@ function formula(source: string, sheet: Sheet, budget: number): Formula {
     const first = reference(take());
     take(':');
     const last = reference(take());
-    const keys: string[] = [];
-    for (let row = Math.min(first.row, last.row); row <= Math.max(first.row, last.row); row++) {
-      for (let column = Math.min(first.column, last.column); column <= Math.max(first.column, last.column); column++) {
-        keys.push(address(row, column));
-      }
-    }
-    count(keys.length);
+    const span = (from: number, to: number) =>
+      Array.from({ length: Math.abs(to - from) + 1 }, (_, index) => Math.min(from, to) + index);
+    const rows = span(first.row, last.row);
+    const columns = span(first.column, last.column);
+    count(rows.length * columns.length);
+    const keys = rows.flatMap((row) => columns.map((column) => address(row, column)));
     for (const key of keys) references.add(key);
     return (values) => keys.flatMap((key) => numbers(values.get(key)));
   }
