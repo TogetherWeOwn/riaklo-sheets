@@ -46,76 +46,189 @@ export function parseSheet(body: string): Sheet | null {
   }
 }
 
-type CellError = '#FORMULA!' | '#REF!' | '#DIV/0!' | '#CYCLE!' | '#NUM!';
+type CellError = '#FORMULA!' | '#REF!' | '#DIV/0!' | '#CYCLE!' | '#NUM!' | '#VALUE!';
 type Value = string | number | { error: CellError };
 type Operation = 'SUM' | 'AVERAGE' | 'MIN' | 'MAX' | 'COUNT';
-type Argument = number | string;
-type Formula = { operation?: Operation; arguments: Argument[] };
+type Node =
+  | { kind: 'number'; value: number }
+  | { kind: 'cell'; key: string }
+  | { kind: 'negate'; operand: Node }
+  | { kind: 'binary'; operator: '+' | '-' | '*' | '/'; left: Node; right: Node }
+  | { kind: 'call'; operation: Operation; args: Argument[] };
+// A range is only meaningful as a function argument.
+type Argument = Node | { kind: 'range'; keys: string[] };
+type Formula = { root: Node; references: Set<string>; size: number };
 const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const tokenPattern = /(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[A-Z_][A-Z0-9_]*|[-+*/(),:]|\S/g;
+const operations = new Set<string>(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT']);
+const maxNesting = 64;
 
 function formula(source: string, sheet: Sheet, budget: number): Formula | CellError {
-  const expression = source.slice(1).trim().toUpperCase();
-  if (addressPattern.test(expression)) {
-    if (!coordinates(expression, sheet)) return '#REF!';
-    return budget ? { arguments: [expression] } : '#NUM!';
+  const tokens = source.slice(1).toUpperCase().match(tokenPattern) ?? [];
+  const references = new Set<string>();
+  let at = 0;
+  let size = 0;
+  function fail(error: CellError): never {
+    throw error;
   }
-  const call = /^(SUM|AVERAGE|MIN|MAX|COUNT)\s*\(([^()]*)\)$/.exec(expression);
-  if (!call) return '#FORMULA!';
-  const args: Argument[] = [];
-  for (const argument of call[2].split(',')) {
-    if (args.length >= budget) return '#NUM!';
-    const token = argument.trim();
-    if (numeric.test(token)) {
-      const value = Number(token);
-      if (!Number.isFinite(value)) return '#NUM!';
-      args.push(value);
-      continue;
+  const take = (expected?: string): string => {
+    const token = tokens[at];
+    if (token === undefined || (expected !== undefined && token !== expected)) fail('#FORMULA!');
+    at++;
+    return token;
+  };
+  const count = (terms: number) => {
+    size += terms;
+    if (size > budget) fail('#NUM!');
+  };
+  const reference = (name: string) => {
+    if (!addressPattern.test(name)) fail('#FORMULA!');
+    const cell = coordinates(name, sheet);
+    return cell ?? fail('#REF!');
+  };
+
+  function sum(depth: number): Node {
+    let left = product(depth);
+    while (tokens[at] === '+' || tokens[at] === '-') {
+      const operator = take() as '+' | '-';
+      left = { kind: 'binary', operator, left, right: product(depth) };
     }
-    const bounds = token.split(':').map((part) => part.trim());
-    if (bounds.length > 2 || bounds.some((part) => !addressPattern.test(part))) return '#FORMULA!';
-    const first = coordinates(bounds[0], sheet);
-    const last = coordinates(bounds.at(-1)!, sheet);
-    if (!first || !last) return '#REF!';
-    const size = (Math.abs(first.row - last.row) + 1) * (Math.abs(first.column - last.column) + 1);
-    if (args.length + size > budget) return '#NUM!';
+    return left;
+  }
+  function product(depth: number): Node {
+    let left = unary(depth);
+    while (tokens[at] === '*' || tokens[at] === '/') {
+      const operator = take() as '*' | '/';
+      left = { kind: 'binary', operator, left, right: unary(depth) };
+    }
+    return left;
+  }
+  function unary(depth: number): Node {
+    if (depth > maxNesting) fail('#FORMULA!');
+    if (tokens[at] === '-') { take(); return { kind: 'negate', operand: unary(depth + 1) }; }
+    if (tokens[at] === '+') { take(); return unary(depth + 1); }
+    return primary(depth);
+  }
+  function primary(depth: number): Node {
+    const token = take();
+    if (token === '(') {
+      const inner = sum(depth + 1);
+      take(')');
+      return inner;
+    }
+    if (/^[\d.]/.test(token)) {
+      const value = Number(token);
+      if (!Number.isFinite(value)) fail('#NUM!');
+      count(1);
+      return { kind: 'number', value };
+    }
+    if (!/^[A-Z_]/.test(token)) fail('#FORMULA!');
+    if (tokens[at] === '(') {
+      if (!operations.has(token)) fail('#FORMULA!');
+      take('(');
+      const args = [argument(depth + 1)];
+      while (tokens[at] === ',') { take(); args.push(argument(depth + 1)); }
+      take(')');
+      return { kind: 'call', operation: token as Operation, args };
+    }
+    reference(token);
+    references.add(token);
+    count(1);
+    return { kind: 'cell', key: token };
+  }
+  function argument(depth: number): Argument {
+    if (tokens[at + 1] !== ':') return sum(depth);
+    const first = reference(take());
+    take(':');
+    const last = reference(take());
+    count((Math.abs(first.row - last.row) + 1) * (Math.abs(first.column - last.column) + 1));
+    const keys: string[] = [];
     for (let row = Math.min(first.row, last.row); row <= Math.max(first.row, last.row); row++) {
       for (let column = Math.min(first.column, last.column); column <= Math.max(first.column, last.column); column++) {
-        args.push(address(row, column));
+        keys.push(address(row, column));
+        references.add(address(row, column));
+      }
+    }
+    return { kind: 'range', keys };
+  }
+
+  try {
+    const root = sum(0);
+    if (at < tokens.length) fail('#FORMULA!');
+    return { root, references, size };
+  } catch (error) {
+    if (typeof error === 'string') return error as CellError;
+    throw error;
+  }
+}
+
+function toNumber(value: Value | undefined): number | { error: CellError } {
+  if (typeof value !== 'string') return value ?? 0;
+  const text = value.trim();
+  if (!text) return 0;
+  const number = Number(text);
+  return numeric.test(text) && Number.isFinite(number) ? number : { error: '#VALUE!' };
+}
+
+function aggregate(operation: Operation, args: Argument[], values: Map<string, Value>): number | { error: CellError } {
+  const numbers: number[] = [];
+  for (const arg of args) {
+    const items = arg.kind === 'range' ? arg.keys.map((key) => values.get(key))
+      : arg.kind === 'cell' ? [values.get(arg.key)] : [compute(arg, values)];
+    for (const value of items) {
+      if (typeof value === 'object') return value;
+      if (typeof value === 'number') {
+        numbers.push(value);
+      } else if (value !== undefined && numeric.test(value.trim())) {
+        const number = Number(value);
+        if (Number.isFinite(number)) numbers.push(number);
       }
     }
   }
-  return { operation: call[1] as Operation, arguments: args };
+  const sum = () => numbers.reduce((total, value) => total + value, 0);
+  switch (operation) {
+    case 'COUNT': return numbers.length;
+    case 'MIN': return numbers.reduce((min, value) => Math.min(min, value), numbers[0] ?? 0);
+    case 'MAX': return numbers.reduce((max, value) => Math.max(max, value), numbers[0] ?? 0);
+    case 'SUM': return sum();
+    case 'AVERAGE': return numbers.length ? sum() / numbers.length : { error: '#DIV/0!' };
+  }
 }
 
-function compute(parsed: Formula, values: Map<string, Value>): Value {
-  if (!parsed.operation) {
-    const arg = parsed.arguments[0];
-    return typeof arg === 'number' ? arg : values.get(arg) ?? '';
-  }
-  const numbers: number[] = [];
-  for (const arg of parsed.arguments) {
-    const value = typeof arg === 'number' ? arg : values.get(arg);
-    if (typeof value === 'object') return value;
-    if (typeof value === 'number') {
-      numbers.push(value);
-    } else if (value !== undefined && numeric.test(value.trim())) {
-      const number = Number(value);
-      if (Number.isFinite(number)) numbers.push(number);
+function compute(node: Node, values: Map<string, Value>): number | { error: CellError } {
+  let result: number;
+  switch (node.kind) {
+    case 'number': return node.value;
+    case 'cell': return toNumber(values.get(node.key));
+    case 'call': {
+      const value = aggregate(node.operation, node.args, values);
+      if (typeof value === 'object') return value;
+      result = value;
+      break;
+    }
+    case 'negate': {
+      const value = compute(node.operand, values);
+      if (typeof value === 'object') return value;
+      result = -value;
+      break;
+    }
+    case 'binary': {
+      const left = compute(node.left, values);
+      if (typeof left === 'object') return left;
+      const right = compute(node.right, values);
+      if (typeof right === 'object') return right;
+      if (node.operator === '/' && right === 0) return { error: '#DIV/0!' };
+      result = node.operator === '+' ? left + right : node.operator === '-' ? left - right
+        : node.operator === '*' ? left * right : left / right;
+      break;
     }
   }
-  const sum = () => numbers.reduce((total, value) => total + value, 0);
-  let result: number;
-  switch (parsed.operation) {
-    case 'COUNT': result = numbers.length; break;
-    case 'MIN': result = numbers.reduce((min, value) => Math.min(min, value), numbers[0] ?? 0); break;
-    case 'MAX': result = numbers.reduce((max, value) => Math.max(max, value), numbers[0] ?? 0); break;
-    case 'SUM': result = sum(); break;
-    case 'AVERAGE':
-      if (!numbers.length) return { error: '#DIV/0!' };
-      result = sum() / numbers.length;
-      break;
-  }
   return Number.isFinite(result) ? result : { error: '#NUM!' };
+}
+
+// A formula that is a single reference shows the referenced cell as it is, text included.
+function result(parsed: Formula, values: Map<string, Value>): Value {
+  return parsed.root.kind === 'cell' ? values.get(parsed.root.key) ?? '' : compute(parsed.root, values);
 }
 
 export function evaluate(sheet: Sheet) {
@@ -131,7 +244,7 @@ export function evaluate(sheet: Sheet) {
     const parsed = formula(raw, sheet, Math.min(argumentBudget, maxRows * maxColumns));
     if (typeof parsed === 'string') values.set(key, { error: parsed });
     else {
-      argumentBudget -= parsed.arguments.length;
+      argumentBudget -= parsed.size;
       formulas.set(key, parsed);
     }
   }
@@ -143,8 +256,8 @@ export function evaluate(sheet: Sheet) {
   const ready: string[] = [];
   for (const [key, parsed] of formulas) {
     let dependencies: Set<string> | undefined;
-    for (const arg of parsed.arguments) {
-      if (typeof arg !== 'string' || !formulas.has(arg)) continue;
+    for (const arg of parsed.references) {
+      if (!formulas.has(arg)) continue;
       dependencies ??= new Set();
       if (dependencies.has(arg)) continue;
       dependencies.add(arg);
@@ -156,7 +269,7 @@ export function evaluate(sheet: Sheet) {
     else ready.push(key);
   }
   for (const key of ready) {
-    values.set(key, compute(formulas.get(key)!, values));
+    values.set(key, result(formulas.get(key)!, values));
     for (const follower of dependents.get(key) ?? []) {
       const remaining = pending.get(follower)! - 1;
       pending.set(follower, remaining);
