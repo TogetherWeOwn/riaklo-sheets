@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = "0.3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-kofra-s3 = { git = "https://github.com/TogetherWeOwn/riaklo.git", tag = "kofra-s3-v0.1.0", features = ["workers"] }
+kofra-s3 = { git = "https://github.com/TogetherWeOwn/riaklo.git", rev = "33edab7fe537a11c0a3f4663e5a8cb1336fb7c39", features = ["workers"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sheet-formulas = { path = "../../crates/formulas" }
