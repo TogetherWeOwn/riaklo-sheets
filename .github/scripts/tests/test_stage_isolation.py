@@ -79,23 +79,44 @@ class TestSiteIsolation(unittest.TestCase):
                         "CODE_SETTINGS in test_stage_isolation.py."
                     )
 
+    def assert_refused(self, setting, change):
+        with self.subTest(setting=setting), account() as (requests, deployed):
+            web, api = release()
+            change(web, api)
+            with self.assertRaisesRegex(RuntimeError, setting):
+                deploy_sheets.stage(web, api, "0" * 40, "sheetsfixture", "0" * 32)
+            self.assertEqual((requests, deployed), ([], []))
+
     def test_a_setting_with_no_test_value_stops_the_site_before_it_exists(self):
         for setting, add in {
             "web r2_buckets": lambda web, _: web.update(
                 r2_buckets=[{"binding": "EXPORTS", "bucket_name": "exports"}]),
             "api ai": lambda _, api: api.update(ai={"binding": "AI"}),
-            "api d1_databases.ARCHIVE": lambda _, api: api["d1_databases"].append(
+            "api d1_databases.*ARCHIVE": lambda _, api: api["d1_databases"].append(
                 {"binding": "ARCHIVE", "database_name": "archive"}),
+            "api d1_databases.preview_database_id": lambda _, api: api["d1_databases"][0].update(
+                preview_database_id=str(uuid.UUID(int=2))),
             "api vars.KOFRA_BUCKET": lambda _, api: api["vars"].update(KOFRA_BUCKET="sheets"),
             "web observability.logs.destinations": lambda web, _: web["observability"]["logs"].update(
                 destinations=["logs"]),
+            "web routes": lambda web, _: web["routes"].append({"pattern": "sheets.riaklo.com"}),
+            "web services.*CORE": lambda web, _: web["services"].append({"binding": "CORE", "service": "core"}),
         }.items():
-            with self.subTest(setting=setting), account() as (requests, deployed):
-                web, api = release()
-                add(web, api)
-                with self.assertRaisesRegex(RuntimeError, setting):
-                    deploy_sheets.stage(web, api, "0" * 40, "sheetsfixture", "0" * 32)
-                self.assertEqual((requests, deployed), ([], []))
+            self.assert_refused(setting, add)
+
+    def test_a_test_site_needs_exactly_one_sheets_database(self):
+        sheets = {"binding": "SHEETS_DB", "database_name": "sheets-db"}
+        for databases in (
+            [sheets, sheets],
+            [sheets, {"database_name": "archive"}],
+            [{"binding": "ARCHIVE", "database_name": "archive"}],
+            [{"binding": "SHEETS_DB"}],
+            [sheets, "archive"],
+            sheets,
+            [],
+        ):
+            self.assert_refused("api d1_databases", lambda _, api: api.update(d1_databases=databases))
+        self.assert_refused("api d1_databases", lambda _, api: api.pop("d1_databases"))
 
 
 if __name__ == "__main__":
