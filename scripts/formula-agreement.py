@@ -6,6 +6,10 @@ trace cell. A difference is followed down to the first operation whose inputs ag
 and whose result does not, and CAUSES names that operation. The run fails when a
 difference has no name, so remove a cause here when the engine changes to match.
 
+Calc does not decide what is right. Every number from the engine must also be the one
+that exact fractions give for the typed numbers, or it has no name. CONTROLS plants
+wrong numbers first and stops the run when one of them gets a name.
+
 Needs LibreOffice Calc and its Python bridge (Ubuntu: libreoffice-calc python3-uno).
 Usage: scripts/formula-agreement.py [--seed 1] [--sheets 10000]
 """
@@ -28,6 +32,8 @@ from fractions import Fraction
 import uno
 from com.sun.star.beans import PropertyValue
 
+# The longest formula adds 260 numbers, and each addition nests a few calls.
+sys.setrecursionlimit(10_000)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROWS = 6
 DATA = "ABCD"
@@ -39,7 +45,8 @@ NUMERIC = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ABS"]
 NUMBERS = """0 1 2 3 7 10 100 -1 -5 0.1 0.2 0.3 0.7 1.1 1.005 2.675 -1.005 0.285 1.15 19.99 99.995 2.5 -2.5
 0.5 1e3 1.5e+2 .5 5. 1e-7 123456789.12 0.3333333333333333 9007199254740993 1e15 1e16 1e21 1e300 1e308
 1.7976931348623157e308 1e-300 4999.995 0.615""".split()
-RANGE_FUNCTIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "AND", "OR", "CONCAT"}
+TOTALS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT"}
+RANGE_FUNCTIONS = TOTALS | {"COUNTA", "AND", "OR", "CONCAT"}
 TYPED_NUMBERS = NUMBERS + ["+5", "-0", " 7 ", "007", "1e400", "5e-324"]
 TEXTS = ["apple", "Apple", "banana", "é", "a b", 'say "hi"', "12", "1e2", "-3", " ", "x,y", "TRUE"]
 TYPED_TEXTS = ["apple", "Apple", "banana", "é", "a b", 'say "hi"', "3 apples", "x,y", "nan", "inf",
@@ -215,9 +222,8 @@ def render(node, calc=False):
 class Sheet:
     """Cell inputs, plus one trace cell for each sub-expression of each formula."""
 
-    def __init__(self, seed, index):
-        self.name = f"{seed}/{index}"
-        self.cells = Generator(self.name).sheet()
+    def __init__(self, name, cells):
+        self.name, self.cells = name, cells
         self.trees = {address: cell for address, cell in self.cells.items() if isinstance(cell, tuple)}
         self.traces = {}
         used = collections.Counter()
@@ -238,6 +244,15 @@ class Sheet:
         return "=" + render(cell, calc) if isinstance(cell, tuple) else cell
 
 
+class Printed(float):
+    """A number from the engine. Rust and Python can print a different last digit for one double."""
+
+    def __new__(cls, digits):
+        number = super().__new__(cls, digits)
+        number.digits = digits
+        return number
+
+
 def evaluate_ours(sheets):
     lines = [f"{index}\t{address}\t{sheet.input(address)}\n"
              for index, sheet in enumerate(sheets) for address in sheet.cells]
@@ -246,7 +261,7 @@ def evaluate_ours(sheets):
     values = [{} for _ in sheets]
     for line in done.stdout.split("\n")[:-1]:
         index, address, kind, value = line.split("\t", 3)
-        values[int(index)][address] = (kind, value if kind != "number" else float(value))
+        values[int(index)][address] = (kind, value if kind != "number" else Printed(value))
     return values
 
 
@@ -351,9 +366,10 @@ CAUSES = {
     "typed number format": ("keeps 1,000 $5 50% (5) and dates as text", "reads a number"),
     "typed apostrophe": ("keeps it", "drops it and stores text"),
     # Calc is the one that is off.
-    "Calc keeps binary noise": ("the decimal answer, 0.3 for 0.1+0.2", "the binary answer, 0.30000000000000004"),
+    "Calc keeps binary noise": ("the exact answer, 0.3 for 0.1+0.2", "the binary answer, 0.30000000000000004"),
     "Calc drops a small remainder": ("what is left, 0.01 for 10000000000000.01-10000000000000", "0"),
     "Calc rounds the last digit": ("the correctly rounded result", "one unit off in the last digit"),
+    "Calc loses digits when amounts cancel": ("the exact total, 40 for SUM(1e21,40,-1e21)", "0, or what doubles leave"),
     "Calc number range": ("keeps 5e-324, and 1e400 as text", "reads 0 and 1.797e308"),
 }
 
@@ -377,6 +393,12 @@ def nodes(tree):
         yield from nodes(child)
 
 
+def bare(node):
+    while node[0] == "paren":
+        node = node[1]
+    return node
+
+
 def miscounted(node):
     low, high = {"ABS": (1, 1), "ROUND": (2, 2), "IF": (2, 3)}.get(node[1], (1, 99))
     return node[0] == "call" and not low <= len(node) - 2 <= high
@@ -394,31 +416,82 @@ def joined(values, text):
     return not text
 
 
-def exact(numbers):
-    """Numbers as the decimals they are written as."""
-    return [Fraction(repr(number)) for number in numbers]
+def parts(number):
+    """The digits, power of ten and divisor of an exact number, (23, -2, 7) for 0.23/7."""
+    divisor, powers = number.denominator, []
+    for prime in (2, 5):
+        powers.append(0)
+        while divisor % prime == 0:
+            divisor, powers[-1] = divisor // prime, powers[-1] + 1
+    exponent = -max(powers)
+    digits = int(number * divisor * 10 ** -exponent)
+    while digits and digits % 10 == 0:
+        digits, exponent = digits // 10, exponent + 1
+    return digits, exponent, divisor
 
 
-def decimal_totals(name, numbers):
-    """SUM or AVERAGE as a decimal. An average that does not end divides the rounded total."""
-    count = len(numbers) if name == "AVERAGE" else 1
-    return float(sum(exact(numbers)) / count), float(sum(exact(numbers))) / count
+def fits(*numbers):
+    """Whether the engine can keep these digits and divisors. It has 127 bits for each."""
+    return all(abs(number) < 2**127 for number in numbers)
+
+
+def total_fits(numbers, count):
+    """Whether the engine can add these numbers one by one, and divide by the count."""
+    total, common = Fraction(), 1
+    for number in filter(None, numbers):
+        _, exponent, divisor = parts(number)
+        lowest = min(lowest, exponent) if total else exponent
+        common = math.lcm(common, divisor) if total else divisor
+        unit = Fraction(10) ** lowest / common
+        if total and not fits(common, total / unit, number / unit, (total + number) / unit):
+            return False
+        total += number
+    return fits(common * count)
+
+
+def double_fits(number):
+    """Whether the engine can round this number to a double without dropping digits first."""
+    digits, exponent, divisor = parts(number)
+    return divisor == 1 or fits(digits * 10 ** max(exponent, 0), divisor * 10 ** max(-exponent, 0))
+
+
+def compensated(doubles):
+    """A total of doubles that carries what each addition rounds away."""
+    total = lost = 0.0
+    for double in doubles:
+        added = total + double
+        lost += total - added + double if abs(total) >= abs(double) else double - added + total
+        total = added
+    return total + lost
+
+
+def rounded(number, places):
+    """The nearest number with this many decimal places. A tie goes away from zero."""
+    scale = Fraction(10) ** places
+    return (1 if number > 0 else -1) * math.floor(abs(number) * scale + Fraction(1, 2)) / scale
+
+
+def shown(calculate):
+    """What the engine shows for a result, the nearest double or an error when that is too large."""
+    try:
+        result = float(calculate())
+    except OverflowError:
+        result = math.inf
+    return ("number", result + 0.0) if math.isfinite(result) else ("error", "#VALUE!")
 
 
 def total(name, numbers):
     if name == "COUNT":
-        return float(len(numbers))
+        return len(numbers)
     if name in ("MIN", "MAX"):
-        return {"MIN": min, "MAX": max}[name](numbers, default=0.0)
-    try:
-        return math.fsum(numbers) / (len(numbers) if name == "AVERAGE" else 1)
-    except OverflowError:
-        return math.inf
+        return {"MIN": min, "MAX": max}[name](numbers, default=0)
+    return sum(numbers, Fraction()) / (len(numbers) if name == "AVERAGE" else 1)
 
 
 class Comparison:
     def __init__(self, sheet, ours, calc):
         self.sheet, self.ours, self.calc = sheet, ours, calc
+        self.behind = {}
 
     def differs(self, address):
         return address in self.sheet.cells and not agree(self.ours[address], self.calc[address])
@@ -444,8 +517,115 @@ class Comparison:
             return [node]
         if kind == "name":
             return [("error", "#NAME?")]
-        addresses = range_cells(node[1]) if kind == "range" else [node[1] if kind == "ref" else self.sheet.traces[id(node)]]
-        return [self.ours.get(address, BLANK) for address in addresses]
+        if node[1] in (OUTSIDE, "A0"):
+            return [("error", "#REF!")]
+        return [self.ours.get(address, BLANK) for address in self.addresses(node)]
+
+    def addresses(self, node):
+        if node[0] == "range":
+            return range_cells(node[1])
+        return [node[1] if node[0] == "ref" else self.sheet.traces[id(node)]]
+
+    def used(self, node):
+        """The operands that an operation reads. IF reads one branch."""
+        operands = [node] if node[0] in ("ref", "range") else children(node)
+        if node[:2] == ("call", "IF") and operands and operands[0][0] not in ("range", "missing"):
+            (kind, value), = self.values(operands[0])
+            if kind in ("number", "boolean", "blank"):
+                chosen = value == "TRUE" if kind == "boolean" else bool(value)
+                operands = operands[:1] + (operands[1:2] if chosen else operands[2:])
+        return operands
+
+    def exact(self, node):
+        """The exact number behind each value of an operand. None for text and errors."""
+        if node[0] == "number":
+            return [Fraction(Decimal(node[1]))]
+        if node[0] in LEAVES - {"ref", "range"} or node[1] in (OUTSIDE, "A0"):
+            return [Fraction(value == "TRUE") if kind == "boolean" else None for kind, value in self.values(node)]
+        return [self.exact_cell(address) for address in self.addresses(node)]
+
+    def exact_cell(self, address):
+        """The exact number behind a cell, worked out from what was typed."""
+        if address not in self.behind:
+            (kind, value), cell = self.ours.get(address, BLANK), self.sheet.cells.get(address)
+            if kind != "number" or value == 0:
+                number = None if kind in ("text", "error") else Fraction(value == "TRUE")
+            elif isinstance(cell, str):
+                number = Fraction(Decimal(cell.strip()))
+            else:
+                number, kept, _ = (None, False, None) if self.wrong(cell, (kind, value)) else self.result(cell)
+                if not kept:
+                    # After too many digits, the engine goes on with the decimal that the cell shows.
+                    number = Fraction(getattr(value, "digits", repr(value)))
+            self.behind[address] = None if number is None else Fraction(number)
+        return self.behind[address]
+
+    def result(self, node):
+        """The exact number an operation gives, whether the engine keeps it, and the calculation
+        in doubles that the engine uses otherwise. None when there is no number."""
+        name = node[1] if node[0] in ("call", "binary") else node[0]
+        operands = [bare(operand) for operand in self.used(node)]
+        if name == "number":
+            return Fraction(Decimal(node[1])), True, None
+        if any(operand[0] == "missing" for operand in operands):
+            return None
+        if name == "COUNTA":
+            occupied = [[address in self.sheet.cells for address in self.addresses(operand)]
+                        if operand[0] in ("ref", "range") and operand[1] not in (OUTSIDE, "A0") else [True]
+                        for operand in operands]
+            return sum(map(sum, occupied)), True, None
+        values = [value for operand in operands for value in self.values(operand)]
+        numbers = [number for operand in operands for number in self.exact(operand)]
+        doubles = [float(value == "TRUE") if kind != "number" else value for kind, value in values]
+        kinds = [kind for kind, _ in values]
+        if name in TOTALS:
+            if "error" in kinds:
+                return None
+            numbers = [number for number, kind in zip(numbers, kinds) if kind == "number"]
+            doubles = [double for double, kind in zip(doubles, kinds) if kind == "number"]
+            if name not in ("SUM", "AVERAGE") or not numbers:
+                return total(name, numbers), True, None
+            count = len(numbers) if name == "AVERAGE" else 1
+            # A total that is too large stays an error when it is divided.
+            exact = total(name if shown(lambda: sum(numbers))[0] == "number" else "SUM", numbers)
+            return exact, total_fits(numbers, count) and double_fits(exact), lambda: compensated(doubles) / count
+        if miscounted(node) or any(operand[0] == "range" for operand in operands):
+            return None
+        if name in ("ref", "paren", "IF"):
+            if name == "IF" and kinds[0] in ("text", "error"):
+                return None
+            chosen = slice(name == "IF", None)
+            return (numbers[chosen][0], True, None) if kinds[chosen] == ["number"] else None
+        if not numbers or None in numbers:
+            return None
+        if name in ARITHMETIC and node[0] == "binary":
+            calculate = ARITHMETIC[name]
+            (left, _, above), (right, _, below) = map(parts, numbers)
+            if name == "/":
+                right, below = below, right
+            exact = calculate(*numbers)
+            kept = total_fits(numbers, 1) if name in "+-" else fits(left * right, above * below)
+            return exact, kept and double_fits(exact), lambda: calculate(*doubles)
+        if name == "ROUND" and not doubles[1] % 1 and abs(doubles[1]) <= 308:
+            places = int(doubles[1])
+            digits, exponent, _ = parts(numbers[0])
+            few = fits(digits * 10 ** max(places + exponent, 0))
+            return rounded(numbers[0], places) if few else numbers[0], True, None
+        if name in ("negate", "plus", "ABS"):
+            return {"negate": operator.neg, "plus": operator.pos, "ABS": abs}[name](numbers[0]), True, None
+        return None
+
+    def wrong(self, node, ours):
+        """Whether the engine's number, or its error in place of one, differs from what the
+        typed numbers give. Calc has no part in this."""
+        try:
+            result = self.result(node)
+        except ZeroDivisionError:
+            return ours != ("error", "#DIV/0!")
+        if result is None:
+            return ours[0] == "number"
+        exact, kept, in_doubles = result
+        return ours != shown((lambda: exact) if kept else in_doubles)
 
     def explain(self, address, seen=()):
         """The cause of a difference, and the operation where it starts."""
@@ -456,8 +636,8 @@ class Comparison:
                      "typed number format" if ours == ("text", node) and calc[0] == "number" else None)
             return cause, f"{node}: {ours[1]!r}, {calc[1]!r}"
         operands = [node] if node[0] in ("ref", "range") else children(node)
-        shown = [[value for _, value in self.values(operand)] for operand in operands if operand[0] != "missing"]
-        example = f"={render(node)} with {shown}: {ours[1]!r}, {calc[1]!r}"
+        inputs = [[value for _, value in self.values(operand)] for operand in operands if operand[0] != "missing"]
+        example = f"={render(node)} with {inputs}: {ours[1]!r}, {calc[1]!r}"
         invalid = ours == ("error", "#VALUE!")
         if ours == ("error", "#CYCLE!") and self.on_cycle(address):
             return "cycle", example
@@ -470,16 +650,14 @@ class Comparison:
                 return "size limit", example
         if invalid and any(part[0] == "missing" for part in nodes(node)):
             return "empty argument", example
+        if self.wrong(node, ours):
+            return None, example
         if node[0] == "call" and node[1] == "NOPE" or calc == ("error", 525) and any(
                 part[:2] == ("call", "NOPE") for part in nodes(node)):
             return "unknown function", example
         if miscounted(node) or calc in (("error", 508), ("error", 511)) and any(map(miscounted, nodes(node))):
             return "wrong number of arguments", example
-        if node[0] == "call" and node[1] == "IF" and operands[0][0] != "range":
-            (kind, value), = self.values(operands[0])
-            if kind in ("number", "boolean", "blank"):
-                chosen = value == "TRUE" if kind == "boolean" else bool(value)
-                operands = operands[:1] + (operands[1:2] if chosen else operands[2:])
+        operands = self.used(node)
         scalar = node[0] != "call" or node[1] not in RANGE_FUNCTIONS
         for operand in operands:
             if operand[0] == "range" and scalar:
@@ -503,7 +681,6 @@ class Comparison:
         numbers = [value for kind, value in values if kind == "number"]
         invalid = ours == ("error", "#VALUE!")
         both_numbers = ours[0] == calc[0] == "number"
-        near = functools.partial(math.isclose, rel_tol=1e-14, abs_tol=1e-15 * sum(map(abs, numbers)))
         if ours[0] == "number" and calc == ("boolean", {0: "FALSE", 1: "TRUE"}.get(ours[1])):
             return "number shown as a boolean"
         if invalid and calc == ("error", 503):
@@ -522,25 +699,26 @@ class Comparison:
             return "unary plus"
         if name == "COUNT" and ours[0] == "error" and calc[0] == "number":
             return "error in COUNT"
-        if name in ("SUM", "AVERAGE", "MIN", "MAX", "COUNT") and "error" not in kinds:
-            expected = total(name, numbers) if numbers or name != "AVERAGE" else None
-            if expected is None or ours[0] == "number" and near(ours[1], expected):
-                if "text" in kinds:
-                    return "text argument in a total"
-                if "boolean" in kinds:
-                    counted = numbers + [float(value == "TRUE") for kind, value in values if kind == "boolean"]
-                    result = float(calc[1] == "TRUE") if calc[0] == "boolean" else calc[1]
-                    if near(result, total(name, counted)):
-                        return "boolean in a total"
-                elif near(calc[1], expected) and (
-                        ours[1] == expected or name in ("SUM", "AVERAGE") and ours[1] in decimal_totals(name, numbers)):
-                    return "Calc rounds the last digit"
-        if name in ARITHMETIC and node[0] == "binary" and both_numbers and kinds <= {"number", "boolean", "blank"}:
+        if name in TOTALS and "error" not in kinds and not invalid:
+            if name in ("SUM", "AVERAGE") and both_numbers and math.isclose(ours[1], calc[1], rel_tol=1e-14):
+                return "Calc rounds the last digit"
+            if "boolean" in kinds:
+                counted = numbers + [float(value == "TRUE") for kind, value in values if kind == "boolean"]
+                result = {"TRUE": 1.0, "FALSE": 0.0}.get(calc[1], calc[1] if calc[0] == "number" else math.nan)
+                if math.isclose(result, total(name, [*map(Fraction, counted)]), rel_tol=1e-14):
+                    return "boolean in a total"
+            if any(kind == "text" for operand in operands if operand[0] not in ("ref", "range")
+                   for kind, _ in self.values(operand)):
+                return "text argument in a total"
+            if name in ("SUM", "AVERAGE") and both_numbers and (
+                    abs(ours[1] - calc[1]) <= sum(map(abs, numbers)) * 2**-52):
+                return "Calc loses digits when amounts cancel"
+        if name in ARITHMETIC and node[0] == "binary" and both_numbers:
             sides = [value if kind == "number" else float(value == "TRUE") for kind, value in values]
-            decimal, binary = float(ARITHMETIC[name](*exact(sides))), ARITHMETIC[name](*sides)
-            if ours[1] == decimal and calc[1] == binary:
+            binary = ARITHMETIC[name](*sides)
+            if calc[1] == binary:
                 return "Calc keeps binary noise"
-            if name in "+-" and calc[1] == 0 and ours[1] in (decimal, binary) and abs(binary) < abs(sides[0]) * 2**-48:
+            if name in "+-" and calc[1] == 0 and abs(binary) < abs(sides[0]) * 2**-48:
                 return "Calc drops a small remainder"
         if name in PRECEDENCE and node[0] == "binary":
             if PRECEDENCE[name] == 1 and "text" in kinds:
@@ -554,7 +732,7 @@ class Comparison:
         if name == "ROUND" and invalid and values[-1][0] == "number" and values[-1][1] % 1:
             return "ROUND to a fractional digit count"
         if name == "ROUND" and len(numbers) == 2:
-            if both_numbers and ours[1] == numbers[0] and math.isclose(ours[1], calc[1], rel_tol=1e-14):
+            if both_numbers and math.isclose(ours[1], calc[1], rel_tol=1e-14):
                 return "Calc rounds the last digit"
         if name == "CONCAT" and ours[0] == calc[0] == "text" and joined(values, ours[1]):
             digits = [("text", str(int(value == "TRUE"))) if kind == "boolean" else (kind, value) for kind, value in values]
@@ -570,16 +748,59 @@ class Comparison:
         return None
 
 
+def amount(text):
+    return ("negate", ("number", text[1:])) if text[0] == "-" else ("number", text)
+
+
+def call(name, *arguments):
+    return ("call", name, *(amount(part) if isinstance(part, str) else part for part in arguments))
+
+
+SEVENTH = ("binary", "/", amount("0.23"), amount("7"))
+SEVENTHS = {address: SEVENTH for address in ("A1", "A2", "A3", "A4", "A5", "A6", "B1")}
+# A formula, an answer from Calc, and the cause to name when the engine is right.
+CONTROLS = [
+    (call("SUM", "1e21", "-1e21", ("text", "abc")), ("number", 1.0), "text argument in a total"),
+    (call("SUM", "1e21", "-1e21", ("boolean", "TRUE")), ("number", 1.0), "boolean in a total"),
+    (call("AVERAGE", "1e21", "-1e21", ("boolean", "TRUE")), ("number", 1 / 3), "boolean in a total"),
+    (call("AVERAGE", ("text", "abc")), ("number", 1.0), "text argument in a total"),
+    (call("MAX", "-1e21", ("boolean", "TRUE")), ("number", 1.0), "boolean in a total"),
+    (call("SUM", "-1e21", "1e21", "-944.219778542571", "40"), ("number", 0.0), "Calc loses digits when amounts cancel"),
+    (call("AVERAGE", "1e21", "40", "-1e21"), ("number", 0.0), "Calc loses digits when amounts cancel"),
+    (call("SUM", ("range", "A1:A6"), ("ref", "B1")), ("number", 0.22999999999999998), "Calc rounds the last digit"),
+    (("binary", "*", ("ref", "A1"), amount("7")), ("number", 0.22999999999999998), "Calc keeps binary noise"),
+    (("binary", "-", amount("10000000000000.01"), amount("10000000000000")), ("number", 0.0),
+     "Calc drops a small remainder"),
+    (call("ROUND", "0.7", "15"), ("number", 0.7000000000000001), "Calc rounds the last digit"),
+    (call("SUM"), ("error", 511), "wrong number of arguments"),
+]
+
+
+def failed_controls():
+    """Controls whose right engine value has no name, or whose wrong one has."""
+    sheets = [Sheet(render(tree), {**SEVENTHS, "E1": tree}) for tree, _, _ in CONTROLS]
+    for (_, answer, cause), sheet, ours in zip(CONTROLS, sheets, evaluate_ours(sheets)):
+        right = ours["E1"]
+        nearby = ([("number", math.nextafter(right[1], limit)) for limit in (-math.inf, math.inf)]
+                  if right[0] == "number" else [])
+        for value in (right, answer, ("number", 500000.0), ("number", -500000.0), ("error", "#NAME?"), *nearby):
+            named, _ = Comparison(sheet, {**ours, "E1": value}, {**ours, "E1": answer}).explain("E1")
+            if named != (cause if value == right else None):
+                yield f"={sheet.name} is {value[1]!r} in the engine and {answer[1]!r} in Calc: {named}"
+
+
 def compare(names):
-    sheets = [Sheet(*name) for name in names]
+    sheets = [Sheet(name, Generator(name).sheet()) for name in names]
     found = []
     with Calc() as calc:
         for start in range(0, len(sheets), PER_DOCUMENT):
             batch = sheets[start:start + PER_DOCUMENT]
             for sheet, ours, theirs in zip(batch, evaluate_ours(batch), calc.evaluate(batch)):
                 comparison = Comparison(sheet, ours, theirs)
-                for address in sheet.trees:
-                    if comparison.differs(address):
+                for address, cell in sheet.cells.items():
+                    if (address in sheet.trees and comparison.differs(address)
+                            or isinstance(cell, tuple) and ours[address][0] == "number"
+                            and comparison.wrong(cell, ours[address])):
                         found.append((*comparison.explain(address), f"{sheet.name}!{address}"))
     return sum(len(sheet.trees) for sheet in sheets), found
 
@@ -591,7 +812,11 @@ def main():
     options = parser.parse_args()
     subprocess.run(["cargo", "build", "-q", "--release", "-p", "sheet-formulas", "--example", "evaluate_sheets"],
                    cwd=ROOT, check=True)
-    names = [(options.seed, index) for index in range(options.sheets)]
+    failed = list(failed_controls())
+    if failed:
+        print("The controls fail, so the comparison did not run.", *failed, sep="\n")
+        return True
+    names = [f"{options.seed}/{index}" for index in range(options.sheets)]
     workers = min(4, os.cpu_count())
     with multiprocessing.Pool(workers) as pool:
         results = pool.map(compare, [names[start::workers] for start in range(workers)], 1)
