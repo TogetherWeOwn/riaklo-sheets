@@ -3,7 +3,7 @@ name: Deploy preview
 # Labeling a same-repository PR `preview` deploys its release bundle to the isolated
 # workers.dev test site `ts-riaklo-sheetspr<n>`, and every later push redeploys it once
 # CI has built it. The PR's own code never runs here: CI (with no secrets) builds
-# the `sheets-release-worker` bundle, and this workflow, which always comes from
+# the `sheets-release-worker-<n>` bundle, and this workflow, which always comes from
 # main, deploys that bundle. Teardown is in preview-cleanup.yml.
 on:
   workflow_run:
@@ -58,10 +58,9 @@ jobs:
         name: Resolve the CI bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
         run: bash .github/scripts/resolve-preview.sh
 
   # The Rust API and the web app pin suite-core, kofra-s3 and suite-web-shell from
@@ -144,8 +143,7 @@ jobs:
         name: Resolve the CI bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
         run: bash .github/scripts/resolve-preview.sh
 
       # Before the delete, so a label added while the delete runs is kept as a new request.
@@ -166,7 +164,7 @@ jobs:
         if: steps.resolve.outputs.skip != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sheets-release-worker
+          name: sheets-release-worker-${{ env.PR_NUMBER }}
           github-token: ${{ github.token }}
           run-id: ${{ steps.resolve.outputs.run_id }}
           path: ${{ runner.temp }}/preview-archive
