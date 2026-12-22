@@ -11,7 +11,7 @@ fn sheet(rows: u32, columns: u32, cells: &[(&str, &str)]) -> Sheet {
 
 fn assert_values(sheet: &Sheet, expected: &[(&str, Value)]) {
     for (address, value) in expected {
-        assert_eq!(sheet.value(address), Ok(value), "cell {address}");
+        assert_eq!(sheet.value(address).as_ref(), Ok(value), "cell {address}");
     }
 }
 
@@ -177,7 +177,7 @@ fn reports_and_propagates_typed_errors() {
         (Name, "#NAME?"),
         (Cycle, "#CYCLE!"),
     ] {
-        assert_eq!(Error(error).to_string(), display);
+        assert_eq!(Value::<&str>::Error(error).to_string(), display);
     }
 }
 
@@ -293,6 +293,43 @@ fn bounds_formula_expansion_and_concatenation() {
             ("C3", error),
         ],
     );
+}
+
+#[test]
+fn long_text_is_whole_wherever_a_formula_reads_it() {
+    use Value::{Boolean, Number, Text};
+
+    let mut sheet = sheet(
+        9,
+        2,
+        &[
+            ("A1", "Café"),
+            ("A3", "7"),
+            ("B1", "=CONCAT(A1:A9, \"-\", A3)"),
+            ("B2", "=B1"),
+            ("B3", "=B2"),
+            ("B4", "=CONCAT(IF(B1=B3, B3, 0), B1:B2, A2)"),
+            ("B5", "=B4=CONCAT(B1, B2, B3)"),
+            ("B6", "=B1<B4"),
+            ("B7", "=COUNTA(B1:B4)"),
+        ],
+    );
+    for middle in ["", "z", &"é".repeat(600), &"y".repeat(4000), ""] {
+        sheet.set("A2", middle).unwrap();
+        sheet.recalculate();
+        let joined = format!("Café{middle}7-7");
+        assert_values(
+            &sheet,
+            &[
+                ("B1", Text(joined.as_str().into())),
+                ("B3", Text(joined.as_str().into())),
+                ("B4", Text((joined.repeat(3) + middle).into())),
+                ("B5", Boolean(middle.is_empty())),
+                ("B6", Boolean(true)),
+                ("B7", Number(4.0)),
+            ],
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

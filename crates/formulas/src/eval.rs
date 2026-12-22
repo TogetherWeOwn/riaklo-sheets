@@ -1,13 +1,12 @@
 use std::cmp::Ordering;
 
 use crate::parse::{Binary, Expr, Function};
+use crate::text::{read, CellValue, Join, Text};
 use crate::{Cell, FormulaError, Value};
 
-const MAX_CONCAT_BYTES: usize = 16 * 1024;
+type FormulaResult = Result<CellValue, FormulaError>;
 
-type FormulaResult = Result<Value, FormulaError>;
-
-pub(crate) fn literal(input: &str) -> Value {
+pub(crate) fn literal(input: &str) -> CellValue {
     let trimmed = input.trim();
     if let Ok(number) = trimmed.parse::<f64>() {
         if number.is_finite() {
@@ -20,29 +19,34 @@ pub(crate) fn literal(input: &str) -> Value {
     if trimmed.eq_ignore_ascii_case("FALSE") {
         return Value::Boolean(false);
     }
-    Value::Text(input.into())
+    Value::Text(Text::Whole(input.into()))
 }
 
-pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> Value {
+pub(crate) fn evaluate<'a>(
+    expr: &Expr,
+    lookup: &impl Fn(Cell) -> Option<&'a CellValue>,
+) -> CellValue {
     eval(expr, lookup).unwrap_or_else(Value::Error)
 }
 
-fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
+fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a CellValue>) -> FormulaResult {
     match expr {
         Expr::Literal(value) => checked(value.clone()),
         Expr::Reference(cell) => reference(*cell, lookup),
         Expr::Range(_) => Err(FormulaError::Value),
         Expr::Negate(inner) => finite(-number(&eval(inner, lookup)?)?),
-        Expr::Binary(op, left, right) => binary(*op, eval(left, lookup)?, eval(right, lookup)?),
+        Expr::Binary(op, left, right) => {
+            binary(*op, eval(left, lookup)?, eval(right, lookup)?, lookup)
+        }
         Expr::Call(function, args) => call(*function, args, lookup),
     }
 }
 
-fn reference<'a>(cell: Cell, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
-    checked(lookup(cell).unwrap_or(&Value::Blank).clone())
+fn reference<'a>(cell: Cell, lookup: &impl Fn(Cell) -> Option<&'a CellValue>) -> FormulaResult {
+    checked(lookup(cell).map_or(Value::Blank, |value| read(cell, value)))
 }
 
-fn checked(value: Value) -> FormulaResult {
+fn checked(value: CellValue) -> FormulaResult {
     match value {
         Value::Error(error) => Err(error),
         value => Ok(value),
@@ -57,7 +61,7 @@ fn finite(number: f64) -> FormulaResult {
     }
 }
 
-fn number(value: &Value) -> Result<f64, FormulaError> {
+fn number(value: &CellValue) -> Result<f64, FormulaError> {
     match value {
         Value::Number(number) => Ok(*number),
         Value::Boolean(boolean) => Ok(f64::from(u8::from(*boolean))),
@@ -66,7 +70,12 @@ fn number(value: &Value) -> Result<f64, FormulaError> {
     }
 }
 
-fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
+fn binary<'a>(
+    op: Binary,
+    left: CellValue,
+    right: CellValue,
+    lookup: &impl Fn(Cell) -> Option<&'a CellValue>,
+) -> FormulaResult {
     use Binary::*;
 
     match op {
@@ -83,7 +92,7 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
         }
         Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
             let ordering = match (&left, &right) {
-                (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
+                (Value::Text(a), Value::Text(b)) => Some(a.whole(lookup).cmp(&b.whole(lookup))),
                 (Value::Text(_), _) | (_, Value::Text(_)) => None,
                 _ => number(&left)?.partial_cmp(&number(&right)?),
             };
@@ -110,7 +119,7 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
 fn call<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a CellValue>,
 ) -> FormulaResult {
     use Function::*;
 
@@ -160,19 +169,14 @@ fn call<'a>(
             Ok(Value::Number(count as f64))
         }
         (Concat, _) => {
-            let mut text = String::new();
-            visit_args(args, lookup, |value| {
-                let part = match value? {
-                    Value::Text(text) => text,
-                    other => other.to_string().into(),
-                };
-                if part.len() > MAX_CONCAT_BYTES - text.len() {
-                    return Err(FormulaError::Value);
+            let mut join = Join::default();
+            for arg in args {
+                match arg {
+                    Expr::Range(range) => join.range(*range, lookup)?,
+                    _ => join.value(eval(arg, lookup)?)?,
                 }
-                text.push_str(&part);
-                Ok(())
-            })?;
-            Ok(Value::Text(text.into()))
+            }
+            Ok(Value::Text(join.finish(lookup)))
         }
         (Sum | Average | Min | Max | Count, _) => aggregate(function, args, lookup),
         _ => Err(FormulaError::Value),
@@ -181,14 +185,14 @@ fn call<'a>(
 
 fn visit_args<'a>(
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a CellValue>,
     mut step: impl FnMut(FormulaResult) -> Result<(), FormulaError>,
 ) -> Result<(), FormulaError> {
     for arg in args {
         match arg {
             Expr::Range(range) => {
                 for cell in range.cells() {
-                    step(reference(cell, lookup))?;
+                    step(checked(lookup(cell).unwrap_or(&Value::Blank).clone()))?;
                 }
             }
             _ => step(eval(arg, lookup))?,
@@ -200,7 +204,7 @@ fn visit_args<'a>(
 fn aggregate<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a CellValue>,
 ) -> FormulaResult {
     let mut count = 0.0;
     let mut total = 0.0;

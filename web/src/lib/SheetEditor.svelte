@@ -52,7 +52,7 @@
   const body = $derived(JSON.stringify(sheet));
   const oversized = $derived(new TextEncoder().encode(body).length > maxSheetBytes);
   const formulas = calculator(wasm);
-  const calculated = $derived(formulas.calculate(sheet, firstRow + 1, firstRow + visibleRows));
+  const calculated = $derived(formulas.calculate(sheet));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
@@ -226,13 +226,13 @@
     csvError = undefined;
     gridStatus = 'Preparing CSV…';
     try {
-      const { convert, csvTooLarge, download, exportRows } = await import('./csv');
-      const rows = exportRows(sheet, formulas);
-      if (!rows) {
+      const { convert, csvTooLarge, download, exportBody } = await import('./csv');
+      const body = exportBody(sheet, formulas);
+      if (!body) {
         csvError = { message: csvTooLarge, requestId };
         return;
       }
-      const response = await convert('/export' + sheetQuery, JSON.stringify(rows), requestId);
+      const response = await convert('/export' + sheetQuery, body, requestId);
       if (response instanceof Response) {
         download(await response.blob(), 'sheet.csv');
         gridStatus = 'CSV download started.';
@@ -323,7 +323,7 @@
             <th scope="row">{row + 1}</th>
             {#each Array(sheet.columns) as _, column (column)}
               {@const key = address(row, column)}
-              {@const value = calculated.results.get(key) ?? sheet.cells[key]}
+              {@const value = calculated.result(key) ?? sheet.cells[key]}
               <td role="gridcell" data-cell={key} tabindex={ready && selected === key && !active ? 0 : -1}
                 aria-label={key + ', ' + (cellText(value) || 'blank')} class:invalid={typeof value === 'object'}>
                 <textarea rows="1" wrap="off" aria-label={'Cell ' + key} spellcheck="false"

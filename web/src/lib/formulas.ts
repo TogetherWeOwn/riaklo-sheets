@@ -7,23 +7,21 @@ interface FormulasWasm {
   start(rows: number, columns: number): void;
   text(length: number): number;
   set(length: number): void;
-  calculate(firstRow: number, lastRow: number): number;
-  calculate_export(): number;
-}
-
-interface Calculated {
-  results: Map<string, Value>;
-  hasErrors: boolean;
+  calculate(): number;
+  value(length: number): number;
+  max_export_json(): number;
 }
 
 export interface Calculator {
-  calculate(sheet: Sheet, firstRow?: number, lastRow?: number): Calculated;
-  // Null when the results alone are too large for a CSV export.
-  calculateExport(sheet: Sheet): Calculated | null;
+  // Results stay in the engine, which shares their text, until a caller reads
+  // them. They are those of the last sheet it calculated.
+  calculate(sheet: Sheet): { hasErrors: boolean; result(key: string): Value | undefined };
+  maxExportBytes: number;
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Text in a cell can start with a byte order mark.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 export function calculator(wasm: WebAssembly.Module): Calculator {
   const engine = new WebAssembly.Instance(wasm).exports as unknown as FormulasWasm;
@@ -57,21 +55,19 @@ export function calculator(wasm: WebAssembly.Module): Calculator {
     }
   }
 
-  function calculated(length: number): Calculated {
-    const { results, hasErrors } = JSON.parse(decoder.decode(text(length)));
-    return { results: new Map(results), hasErrors };
+  function result(key: string): Value | undefined {
+    if (!loaded.get(key)?.startsWith('=')) return;
+    const length = engine.value(encoder.encodeInto(key, text(key.length)).written);
+    const shown = decoder.decode(text(Math.abs(length)));
+    return length < 0 ? { error: shown } : shown;
   }
 
   return {
-    calculate(sheet, firstRow = 1, lastRow = sheet.rows) {
+    calculate(sheet) {
       load(sheet);
-      return calculated(engine.calculate(firstRow, lastRow));
+      return { hasErrors: engine.calculate() !== 0, result };
     },
-    calculateExport(sheet) {
-      load(sheet);
-      const length = engine.calculate_export();
-      return length ? calculated(length) : null;
-    }
+    maxExportBytes: engine.max_export_json()
   };
 }
 

@@ -10,3 +10,4 @@
 
 - The head advances only on the expected revision, so two editors never overwrite each other silently, and a failed write leaves the last confirmed sheet readable.
 - Formulas evaluate in one place, `crates/formulas`, so the grid and exports agree. The web app runs it as WebAssembly in the browser and in the web Worker, so the page policy allows `'wasm-unsafe-eval'`.
+- A sheet within the 128 KiB save limit can have over 100 MB of formula results, and a Worker has 128 MB. A long result therefore refers to the cells it joins, and the web app reads one result at a time. Do not collect every result, in Rust or in JavaScript.

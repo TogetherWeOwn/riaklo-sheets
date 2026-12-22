@@ -1,3 +1,4 @@
+use crate::text::{CellValue, Text};
 use crate::{Cell, Formula, FormulaError, Range, Value};
 
 const MAX_FORMULA_BYTES: usize = 16 * 1024;
@@ -6,7 +7,7 @@ const MAX_TERMS: usize = 256;
 const MAX_REFERENCES: u64 = 10_000;
 
 pub(crate) enum Expr {
-    Literal(Value),
+    Literal(CellValue),
     Reference(Cell),
     Range(Range),
     Negate(Box<Self>),
@@ -193,7 +194,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
                 text.push('"');
                 self.rest = rest;
             } else {
-                return Ok(Expr::Literal(Value::Text(text.into())));
+                return Ok(Expr::Literal(Value::Text(Text::Whole(text.into()))));
             }
         }
     }

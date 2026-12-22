@@ -14,6 +14,7 @@
 pub mod csv;
 mod eval;
 mod parse;
+mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -21,6 +22,7 @@ use std::rc::Rc;
 use std::str::FromStr;
 
 use parse::Expr;
+use text::{CellValue, Text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormulaError {
@@ -46,22 +48,34 @@ impl fmt::Display for FormulaError {
 impl std::error::Error for FormulaError {}
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value {
+pub enum Value<T = Rc<str>> {
     Blank,
     Number(f64),
     Boolean(bool),
-    Text(Rc<str>),
+    Text(T),
     Error(FormulaError),
 }
 
-impl fmt::Display for Value {
+impl<T> Value<T> {
+    fn map_text<U>(&self, map: impl FnOnce(&T) -> U) -> Value<U> {
+        match self {
+            Self::Blank => Value::Blank,
+            Self::Number(number) => Value::Number(*number),
+            Self::Boolean(boolean) => Value::Boolean(*boolean),
+            Self::Text(text) => Value::Text(map(text)),
+            Self::Error(error) => Value::Error(*error),
+        }
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for Value<T> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Blank => Ok(()),
             Self::Number(number) => number.fmt(out),
             Self::Boolean(true) => out.write_str("TRUE"),
             Self::Boolean(false) => out.write_str("FALSE"),
-            Self::Text(text) => out.write_str(text),
+            Self::Text(text) => text.fmt(out),
             Self::Error(error) => error.fmt(out),
         }
     }
@@ -186,8 +200,8 @@ pub struct Sheet {
     rows: u32,
     columns: u32,
     formulas: HashMap<Cell, Formula>,
-    literals: HashMap<Cell, Value>,
-    values: HashMap<Cell, Value>,
+    literals: HashMap<Cell, CellValue>,
+    values: HashMap<Cell, CellValue>,
     dependents_by_block: HashMap<Block, Vec<Dependent>>,
     edited: HashSet<Cell>,
 }
@@ -249,24 +263,26 @@ impl Sheet {
     }
 
     /// Return the value as of the most recent recalculation.
-    pub fn value(&self, address: &str) -> Result<&Value, FormulaError> {
-        Ok(self
-            .values
-            .get(&self.address(address)?)
-            .unwrap_or(&Value::Blank))
+    pub fn value(&self, address: &str) -> Result<Value, FormulaError> {
+        let cell = self.address(address)?;
+        Ok(self.values.get(&cell).map_or(Value::Blank, |value| {
+            value.map_text(|text| match text {
+                Text::Whole(text) => text.clone(),
+                Text::Joined(_) => text.whole(&|cell| self.values.get(&cell)).into(),
+            })
+        }))
+    }
+
+    /// Whether any formula had an error in the most recent recalculation.
+    pub fn has_errors(&self) -> bool {
+        self.values
+            .values()
+            .any(|value| matches!(value, Value::Error(_)))
     }
 
     /// Recalculate the edited cells and their transitive dependents. Returns
     /// the number of cells processed, including blanks and cells in cycles.
     pub fn recalculate(&mut self) -> usize {
-        self.recalculate_within(usize::MAX)
-            .expect("unlimited result text")
-    }
-
-    /// Recalculate, but stop once the new formula results hold more than
-    /// `max_text` bytes of text. Returns `None` then, and the edits stay queued.
-    pub fn recalculate_within(&mut self, max_text: usize) -> Option<usize> {
-        let mut text_left = max_text;
         let mut dirty = self.edited.clone();
         let mut queue: Vec<_> = dirty.iter().copied().collect();
         let mut pending = HashMap::new();
@@ -284,7 +300,7 @@ impl Sheet {
         let recalculated = queue.len();
         let mut ready = queue;
         ready.retain(|cell| !pending.contains_key(cell));
-        self.evaluate_ready(&mut ready, &mut pending, &mut text_left)?;
+        self.evaluate_ready(&mut ready, &mut pending);
 
         if !pending.is_empty() {
             // Set the cycle members first so downstream formulas can still
@@ -297,11 +313,11 @@ impl Sheet {
             for cell in cycles {
                 self.release_followers(cell, &mut ready, &mut pending);
             }
-            self.evaluate_ready(&mut ready, &mut pending, &mut text_left)?;
+            self.evaluate_ready(&mut ready, &mut pending);
             debug_assert!(pending.is_empty());
         }
         self.edited.clear();
-        Some(recalculated)
+        recalculated
     }
 
     fn address(&self, address: &str) -> Result<Cell, FormulaError> {
@@ -328,18 +344,10 @@ impl Sheet {
             .map(|dependent| dependent.formula)
     }
 
-    fn evaluate_ready(
-        &mut self,
-        ready: &mut Vec<Cell>,
-        pending: &mut HashMap<Cell, usize>,
-        text_left: &mut usize,
-    ) -> Option<()> {
+    fn evaluate_ready(&mut self, ready: &mut Vec<Cell>, pending: &mut HashMap<Cell, usize>) {
         while let Some(cell) = ready.pop() {
             if let Some(formula) = self.formulas.get(&cell) {
                 let value = eval::evaluate(&formula.expression, &|cell| self.values.get(&cell));
-                if let Value::Text(text) = &value {
-                    *text_left = text_left.checked_sub(text.len())?;
-                }
                 self.values.insert(cell, value);
             } else if let Some(value) = self.literals.get(&cell) {
                 self.values.insert(cell, value.clone());
@@ -348,7 +356,6 @@ impl Sheet {
             }
             self.release_followers(cell, ready, pending);
         }
-        Some(())
     }
 
     fn release_followers(
