@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
+import { webWorkerModules } from './web-worker.mjs';
 
 const lane = 'sheetsperm';
 const cookieName = '__Host-sheet-session';
@@ -190,7 +191,6 @@ if (remote) {
     const dir = resolve(process.env.SHEETS_WEB_BUNDLE);
     const api = resolve('../workers/api/build');
     const key = randomBytes(32).toString('base64url');
-    const errorPage = (await readdir(dir)).find(name => name.endsWith('-error.html'));
     const snapshots = new Map();
     const grants = {
       owner: { apps: ['sheets'], export_apps: ['sheets'] },
@@ -209,10 +209,7 @@ if (remote) {
         {
           name: 'web',
           modulesRoot: dir,
-          modules: [
-            { type: 'ESModule', path: resolve(dir, 'worker.js') },
-            { type: 'Text', path: resolve(dir, errorPage) }
-          ],
+          modules: await webWorkerModules(dir),
           compatibilityDate: '2026-12-04',
           compatibilityFlags: ['enable_ctx_exports'],
           ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },

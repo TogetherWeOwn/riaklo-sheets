@@ -1,5 +1,7 @@
+import wasm from '#formulas.wasm';
 import type { RequestEvent } from '@sveltejs/kit';
 import { exportRows } from '#lib/csv.ts';
+import { calculator } from '#lib/formulas.ts';
 import { convertCsv, csvSubject } from '#lib/server/csv.ts';
 import { readSheet } from '#lib/server/sheet.ts';
 import { failRequest } from '#lib/server/platform.ts';
@@ -30,7 +32,7 @@ export const GET: RequestHandler = async (event) => {
     });
   }
   if (format !== 'csv') failRequest(event, 400, 'Choose CSV or JSON for export.');
-  return download(event, subject, JSON.stringify(exportRows(saved.sheet, true)));
+  return download(event, subject, JSON.stringify(exportRows(saved.sheet, calculator(wasm), true)));
 };
 
 export const POST: RequestHandler = async (event) => {

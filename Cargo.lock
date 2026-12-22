@@ -864,6 +864,13 @@ name = "sheet-formulas"
 version = "0.1.0"
 
 [[package]]
+name = "sheet-formulas-wasm"
+version = "0.1.0"
+dependencies = [
+ "sheet-formulas",
+]
+
+[[package]]
 name = "sheets-worker"
 version = "0.1.0"
 dependencies = [

@@ -1,4 +1,5 @@
-import { address, cellText, emptySheet, evaluate, type Sheet } from './sheet.ts';
+import { cellText, type Calculator } from './formulas.ts';
+import { address, emptySheet, type Sheet } from './sheet.ts';
 
 export const maxCsvBytes = 1024 * 1024;
 
@@ -14,18 +15,21 @@ export function sheetFromRows(rows: string[][]): Sheet {
   return sheet;
 }
 
-export function exportRows(sheet: Sheet, trim = false): string[][] {
-  const values = evaluate(sheet);
+export function exportRows(sheet: Sheet, calculate: Calculator, trim = false): string[][] {
+  const { results } = calculate(sheet);
   let rows = trim ? 0 : sheet.rows;
   let columns = trim ? 0 : sheet.columns;
   if (trim) {
-    for (const key of values.keys()) {
+    for (const key of Object.keys(sheet.cells)) {
       rows = Math.max(rows, Number(key.slice(1)));
       columns = Math.max(columns, key.charCodeAt(0) - 64);
     }
   }
   return Array.from({ length: rows }, (_, row) =>
-    Array.from({ length: columns }, (_, column) => cellText(values.get(address(row, column))))
+    Array.from({ length: columns }, (_, column) => {
+      const key = address(row, column);
+      return cellText(results.get(key) ?? sheet.cells[key]);
+    })
   );
 }
 

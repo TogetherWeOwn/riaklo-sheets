@@ -100,6 +100,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 - `web/`: SvelteKit app and web Worker (`worker.ts`, `wrangler.toml`); tests in `web/tests/`.
 - `workers/api/`: private Rust sheet API Worker and its D1 migrations.
 - `crates/formulas/`: formula parsing and evaluation, and CSV import and export.
+- `crates/formulas-wasm/`: `crates/formulas` as WebAssembly, for the web grid.
 - `workers/reliability/`: scheduled uptime and 5xx watch.
 - `scripts/`: release bundle build and deploy.
 - `.github/scripts/`: production deploy, preview and test-site sweep tools, and the migration check.

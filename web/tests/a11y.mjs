@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { cellText } from '../src/lib/formulas.ts';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
+import { crateResults } from './crate-results.mjs';
 
 await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   const grid = page.getByRole('grid', { name: 'Sheet cells' });
@@ -141,6 +143,20 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await page.keyboard.press('ArrowUp');
   await assertFocused(cell('A100'));
   await assertVisibleCell('A100');
+
+  const typed = {
+    A1: '176.7', A2: '0.35', A3: 'text', A4: '1,000', A5: '007', B1: '=ROUND(A1*A2,2)',
+    B2: '=SUM(492.53,713.58,-757.87)', B3: '=68.18+81.67-149.85', B4: '=IF(A1>A2,"more","less")',
+    B5: '=AND(A1,A2)', B6: '=OR(0,A9)', B7: '=ABS(-A1)', B8: '=COUNTA(A1:A9)', B9: '=CONCAT(A3," ",A5)',
+    B10: '=A1<=A2', B11: '=A4+1', B12: '=A1/A9', B13: '=MISSING(1)', B14: '=B14', B15: '=A5'
+  };
+  await page.getByLabel('Visible rows', { exact: true }).selectOption('0');
+  for (let row = 1; row <= 15; row++) await field('A' + row).fill(typed['A' + row] ?? '');
+  for (let row = 1; row <= 15; row++) await field('B' + row).fill(typed['B' + row]);
+  await field('A1').focus();
+  for (const [address, result] of crateResults(typed)) {
+    assert.equal(await field(address).inputValue(), cellText(result), 'The grid must show the crate\'s result of ' + typed[address]);
+  }
 
   await page.emulateMedia({ colorScheme: 'dark' });
   await audit('Populated sheet in dark mode');

@@ -1,3 +1,11 @@
 [workspace]
-members = ["crates/formulas", "workers/api"]
+members = ["crates/formulas", "crates/formulas-wasm", "workers/api"]
 resolver = "2"
+
+[profile.grid]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
