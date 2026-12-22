@@ -42,19 +42,51 @@ The release smoke never opens a saved sheet, so it does not notice. The
 
 Do not merge a revert that moves the `kofra-s3` pin back, do not pin a core commit
 that dropped the signing, and do not promote an older Worker version built with
-either. To check a commit, take its `kofra-s3` revision from `Cargo.lock` and run
-this in a checkout of TogetherWeOwn/riaklo. No output means the client is
-unsigned.
+either.
 
-```sh
-git grep presign_get_no_store <core-commit> -- crates/kofra-s3/src/lib.rs
-```
+Every save, open and delete of a sheet is an ordinary request, which the core client
+signs and sends itself. Check it at the exact commit you would release or roll back
+to. For a rollback, that is the full commit both versions name in `GIT_SHA`.
+
+- **Pinned core client.** Run this in the Sheets checkout. It must print one entry
+  whose `source` is TogetherWeOwn/riaklo. The core commit is the 40 characters after
+  `#`.
+
+  ```sh
+  git grep -A 2 'name = "kofra-s3"' <sheets-commit> -- Cargo.lock
+  ```
+- **Sheets uses that client.** Run this in the Sheets checkout. It must print live
+  code that calls `Client::new(` in a file that imports `Client` and
+  `WorkersTransport` from `kofra_s3`, and that calls `.put(`, `.get(`, `.list(` and
+  `.delete(` on that client. These checks do not cover a `presign` call, so one here
+  is a failure.
+
+  ```sh
+  git grep -n -A 1 -E 'use kofra_s3|Client::new|presign|storage\(env\)|\.client\b' <sheets-commit> -- workers/api/src
+  ```
+- **Ordinary requests.** Run both in a checkout of TogetherWeOwn/riaklo. The first
+  must print one function, and these steps must always run, in this order. It sets
+  `header::CACHE_CONTROL` to `NO_STORE` on `request`, `signing::sign_request(` signs
+  that `request`, and `.transport` sends that same `request`. A header set after the
+  signing is unsigned. The second must print `NO_STORE` as `"no-store"` and a
+  `self.send(` call after every `pub async fn`. Otherwise an operation can skip the
+  first function.
+
+  ```sh
+  git show <core-commit>:crates/kofra-s3/src/lib.rs | sed -n '/async fn send(/,/^    }/p'
+  git grep -n -E 'const NO_STORE|pub async fn |self\.send\(' <core-commit> -- crates/kofra-s3/src/lib.rs
+  ```
+
+The commit passes only when every check does. A function name or a comment proves
+nothing. No output, an error, another call, a line that is commented out or a result
+you cannot read clearly is a failure. Do not release that commit or roll back to it.
 
 ### Fix forward
 
 Prefer this while members can still work. Merge the fix, or a revert that leaves
-the storage client alone. The deploy rebuilds both Workers from that commit. To
-redeploy the current commit without a merge, run **Deploy production** on `main`.
+the storage client alone and passes every check above. The deploy rebuilds both
+Workers from that commit. To redeploy the current commit without a merge, run
+**Deploy production** on `main`.
 Confirm the expected revision and support pages and watch the error rate.
 
 ### Before you withdraw or roll back
@@ -104,10 +136,10 @@ Do this only when members cannot work, the fix has to wait, and you have the
 evidence and approval above.
 
 1. Find the last good version of each Worker in the release record or with
-   `versions list`. In the JSON, `GIT_SHA` names the commit it was built from.
-   Both versions must name the same commit, and that commit must pass the check
-   above. API versions from before releases recorded it have none. Do not guess
-   their commit, and do not use them.
+   `versions list`. In the JSON, `GIT_SHA` names the commit it was built from. Both
+   versions must name the same commit, and that commit must pass every check above.
+   A missing, mismatched or unclear result fails it. API versions from before
+   releases recorded it have none. Do not guess their commit, and do not use them.
    If you do not find such a pair, stop here and change nothing. That is not a
    reason to withdraw.
 
