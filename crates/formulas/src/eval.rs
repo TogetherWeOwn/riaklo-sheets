@@ -208,19 +208,31 @@ fn aggregate<'a>(
 ) -> FormulaResult {
     let mut count = 0.0;
     let mut total = 0.0;
+    let mut lost = 0.0;
     visit_args(args, lookup, |value| {
         if let Value::Number(number) = value? {
             total = match function {
                 Function::Min if count > 0.0 => number.min(total),
                 Function::Max if count > 0.0 => number.max(total),
                 Function::Min | Function::Max => number,
-                Function::Sum | Function::Average => total + number,
+                Function::Sum | Function::Average => {
+                    // Carry what each addition rounds away, so a total of
+                    // decimal amounts does not drift.
+                    let sum: f64 = total + number;
+                    lost += if total.abs() >= number.abs() {
+                        total - sum + number
+                    } else {
+                        number - sum + total
+                    };
+                    sum
+                }
                 _ => total,
             };
             count += 1.0;
         }
         Ok(())
     })?;
+    total += lost;
     match function {
         Function::Average if count == 0.0 => Err(FormulaError::DivZero),
         Function::Average => finite(total / count),

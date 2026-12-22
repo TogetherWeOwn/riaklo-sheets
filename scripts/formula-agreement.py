@@ -320,7 +320,6 @@ BLANK = ("blank", "")
 # Cause: what the engine does, then what Calc does.
 CAUSES = {
     # Wrong by ordinary arithmetic.
-    "sum rounding": ("loses the last digits of a total", "carries the rounding error along"),
     "round after arithmetic": ("rounds a decimal tie down when the product is a hair below it", "rounds it up"),
     "equal amounts compare unequal": ("compares every binary digit", "ignores the last binary digits"),
     "leftover after subtraction": ("keeps a remainder around 1e-14", "returns 0"),
@@ -515,8 +514,8 @@ class Comparison:
                     result = float(calc[1] == "TRUE") if calc[0] == "boolean" else calc[1]
                     if math.isclose(result, total(name, counted), abs_tol=1e-13 * size):
                         return "boolean in a total"
-                elif math.isclose(calc[1], ours[1], abs_tol=1e-13 * size):
-                    return "Calc rounds the last digit" if ours[1] == expected else "sum rounding"
+                elif ours[1] == expected and math.isclose(calc[1], expected, abs_tol=1e-13 * size):
+                    return "Calc rounds the last digit"
         if name in PRECEDENCE and node[0] == "binary":
             if PRECEDENCE[name] == 1 and "text" in kinds:
                 return ("text order" if kinds == {"text"} else "blank compared with text" if "blank" in kinds else
