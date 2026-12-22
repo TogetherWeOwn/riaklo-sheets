@@ -489,6 +489,74 @@ fn long_text_is_whole_wherever_a_formula_reads_it() {
     }
 }
 
+#[test]
+fn a_long_range_joins_its_cells_in_row_order() {
+    let mut sheet = sheet(
+        300,
+        4,
+        &[
+            ("B3", "b"),
+            ("A64", "=C1"),
+            ("C64", "d"),
+            ("A64", "c"),
+            ("C130", "g"),
+            ("A130", "=B3=B3"),
+            ("B130", "=CONCAT(C1)"),
+            ("C1", "a"),
+            ("A300", "7"),
+            ("D1", "=CONCAT(C300:A1)"),
+        ],
+    );
+    assert_values(&sheet, &[("D1", Value::Text("abcdTRUEag7".into()))]);
+    for (address, input, joined) in [
+        ("C1", "", "bcdTRUEg7"),
+        ("C64", "=C1", "bcTRUEg7"),
+        ("C64", "=B3", "bcbTRUEg7"),
+    ] {
+        sheet.set(address, input).unwrap();
+        sheet.recalculate();
+        assert_values(&sheet, &[("D1", Value::Text(joined.into()))]);
+    }
+    sheet.set("C130", "=1/0").unwrap();
+    sheet.recalculate();
+    assert_values(&sheet, &[("D1", Value::Error(FormulaError::DivZero))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn compares_long_text_again_without_joining_it_again() {
+    use std::time::{Duration, Instant};
+    use Value::Boolean;
+
+    const BUDGET: Duration = Duration::from_secs(2);
+
+    let start = Instant::now();
+    let long = "x".repeat(1100);
+    let mut sheet = sheet(10_000, 6, &[("A1", &long), ("A9000", "y")]);
+    for (column, start) in [("B", "D1"), ("C", "D2")] {
+        let mut above = start.to_owned();
+        for row in 1..=14 {
+            let cell = format!("{column}{row}");
+            let formula = format!("=CONCAT({above},A1:A9999)");
+            sheet.set(&cell, &formula).unwrap();
+            above = cell;
+        }
+    }
+    for row in 1..=250 {
+        sheet.set(&format!("E{row}"), "=B14=C14").unwrap();
+        sheet.set(&format!("F{row}"), "=B14<C14").unwrap();
+    }
+    for first in ["", "z", ""] {
+        sheet.set("D2", first).unwrap();
+        sheet.recalculate();
+        let same = first.is_empty();
+        assert_values(&sheet, &[("E250", Boolean(same)), ("F250", Boolean(!same))]);
+    }
+    let elapsed = start.elapsed();
+    println!("1,500 comparisons of 15 KB texts took {elapsed:.2?}");
+    assert!(elapsed <= BUDGET, "took {elapsed:.2?}, budget {BUDGET:.2?}");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn recalculates_10_000_cells_within_p95_budget() {

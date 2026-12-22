@@ -22,6 +22,7 @@ mod eval;
 mod number;
 mod parse;
 mod text;
+mod values;
 
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -30,6 +31,7 @@ use std::str::FromStr;
 
 use eval::Held;
 use parse::Expr;
+use values::Values;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormulaError {
@@ -219,7 +221,7 @@ pub struct Sheet {
     columns: u32,
     formulas: HashMap<Cell, Formula>,
     literals: HashMap<Cell, Held>,
-    values: HashMap<Cell, Held>,
+    values: Values,
     dependents_by_block: HashMap<Block, Vec<Dependent>>,
     edited: HashSet<Cell>,
 }
@@ -231,7 +233,7 @@ impl Sheet {
             columns,
             formulas: HashMap::default(),
             literals: HashMap::default(),
-            values: HashMap::default(),
+            values: Values::default(),
             dependents_by_block: HashMap::default(),
             edited: HashSet::default(),
         }
@@ -283,21 +285,20 @@ impl Sheet {
     /// Return the value as of the most recent recalculation.
     pub fn value(&self, address: &str) -> Result<Value, FormulaError> {
         let cell = self.address(address)?;
-        Ok(self.values.get(&cell).map_or(Value::Blank, |held| {
-            held.shown(|text| text.whole(&|cell| self.values.get(&cell)))
+        Ok(self.values.get(cell).map_or(Value::Blank, |held| {
+            held.shown(|text| text.whole(&self.values))
         }))
     }
 
     /// Whether any formula had an error in the most recent recalculation.
     pub fn has_errors(&self) -> bool {
-        self.values
-            .values()
-            .any(|held| matches!(held, Held::Error(_)))
+        self.values.all().any(|held| matches!(held, Held::Error(_)))
     }
 
     /// Recalculate the edited cells and their transitive dependents. Returns
     /// the number of cells processed, including blanks and cells in cycles.
     pub fn recalculate(&mut self) -> usize {
+        self.values.forget_texts();
         let mut dirty = self.edited.clone();
         let mut queue: Vec<_> = dirty.iter().copied().collect();
         let mut pending = HashMap::default();
@@ -323,7 +324,7 @@ impl Sheet {
             let cycles = self.cyclic_cells(&pending);
             for &cell in &cycles {
                 pending.remove(&cell);
-                self.values.insert(cell, FormulaError::Cycle.into());
+                self.values.set(cell, Some(FormulaError::Cycle.into()));
             }
             for cell in cycles {
                 self.release_followers(cell, &mut ready, &mut pending);
@@ -361,14 +362,11 @@ impl Sheet {
 
     fn evaluate_ready(&mut self, ready: &mut Vec<Cell>, pending: &mut HashMap<Cell, usize>) {
         while let Some(cell) = ready.pop() {
-            if let Some(formula) = self.formulas.get(&cell) {
-                let value = eval::evaluate(&formula.expression, &|cell| self.values.get(&cell));
-                self.values.insert(cell, value);
-            } else if let Some(value) = self.literals.get(&cell) {
-                self.values.insert(cell, value.clone());
-            } else {
-                self.values.remove(&cell);
-            }
+            let held = match self.formulas.get(&cell) {
+                Some(formula) => Some(eval::evaluate(&formula.expression, &self.values)),
+                None => self.literals.get(&cell).cloned(),
+            };
+            self.values.set(cell, held);
             self.release_followers(cell, ready, pending);
         }
     }

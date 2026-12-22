@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::eval::Held;
+use crate::values::Values;
 use crate::{Cell, FormulaError, Range};
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -30,53 +31,80 @@ enum Part {
 }
 
 impl Text {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Whole(text) => text.len(),
             Self::Joined(joined) => joined.len,
         }
     }
 
-    pub(crate) fn whole<'a>(&self, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> Rc<str> {
-        match self {
-            Self::Whole(text) => text.clone(),
-            Self::Joined(joined) => joined.write(lookup).into(),
+    pub(crate) fn whole(&self, values: &Values) -> Rc<str> {
+        let joined = match self {
+            Self::Whole(text) => return text.clone(),
+            Self::Joined(joined) => joined,
+        };
+        let cell = joined.one_cell();
+        if let Some(kept) = cell.and_then(|cell| values.kept_text(cell)) {
+            return kept;
         }
+        let whole: Rc<str> = joined.write(values).into();
+        if let Some(cell) = cell {
+            values.keep_text(cell, whole.clone());
+        }
+        whole
     }
 }
 
 impl Joined {
-    fn is_one_cell(&self) -> bool {
-        matches!(self.parts[..], [Part::Cells(range)] if range.len() == 1)
+    fn one_cell(&self) -> Option<Cell> {
+        match self.parts[..] {
+            [Part::Cells(range)] if range.len() == 1 => Some(range.first),
+            _ => None,
+        }
     }
 
-    fn texts<'s, 'a: 's, L: Fn(Cell) -> Option<&'a Held>>(
+    /// Whether this text takes long enough to put together to keep it.
+    fn reads_range(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Cells(range) if range.len() > 1))
+    }
+
+    fn texts<'s>(
         &'s self,
-        lookup: &'s L,
-    ) -> impl Iterator<Item = Cow<'s, Text>> + use<'s, 'a, L> {
+        values: &'s Values,
+    ) -> impl Iterator<Item = (Option<Cell>, Cow<'s, Text>)> {
         self.parts.iter().flat_map(move |part| {
             let (text, range) = match part {
-                Part::Text(text) => (Some(Cow::Borrowed(text)), None),
+                Part::Text(text) => (Some((None, Cow::Borrowed(text))), None),
                 Part::Cells(range) => (None, Some(*range)),
             };
-            let cells = range.into_iter().flat_map(Range::cells);
-            text.into_iter().chain(
-                cells
-                    .filter_map(lookup)
-                    .map(|held| -> Cow<'s, Text> { text_of(held) }),
-            )
+            let cells = range.into_iter().flat_map(|range| values.filled(range));
+            text.into_iter()
+                .chain(cells.map(|(cell, held)| (Some(cell), text_of(held))))
         })
     }
 
-    fn write<'a>(&self, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> String {
+    fn write(&self, values: &Values) -> String {
         let mut whole = String::with_capacity(self.len);
         // Use an explicit stack because long chains must also work on wasm32.
-        let mut stack = vec![self.texts(lookup)];
-        while let Some(texts) = stack.last_mut() {
+        let mut stack = vec![(None, 0, self.texts(values))];
+        while let Some((cell, start, texts)) = stack.last_mut() {
             match texts.next() {
-                Some(Cow::Borrowed(Text::Joined(joined))) => stack.push(joined.texts(lookup)),
-                Some(text) => whole.push_str(&text.whole(lookup)),
+                Some((cell, Cow::Borrowed(Text::Joined(joined)))) => {
+                    match cell.and_then(|cell| values.kept_text(cell)) {
+                        Some(kept) => whole.push_str(&kept),
+                        None => {
+                            let cell = cell.filter(|_| joined.reads_range());
+                            stack.push((cell, whole.len(), joined.texts(values)));
+                        }
+                    }
+                }
+                Some((_, text)) => whole.push_str(&text.whole(values)),
                 None => {
+                    if let Some(cell) = *cell {
+                        values.keep_text(cell, whole[*start..].into());
+                    }
                     stack.pop();
                 }
             }
@@ -100,7 +128,7 @@ fn text_of(held: &Held) -> Cow<'_, Text> {
 /// so a chain of formulas never nests.
 pub(crate) fn read(cell: Cell, held: &Held) -> Held {
     match held {
-        Held::Text(Text::Joined(joined)) if !joined.is_one_cell() => {
+        Held::Text(Text::Joined(joined)) if joined.one_cell().is_none() => {
             Held::Text(Text::Joined(Rc::new(Joined {
                 len: joined.len,
                 parts: Box::new([Part::Cells(Range::new(cell, cell))]),
@@ -136,21 +164,17 @@ impl Join {
         Ok(())
     }
 
-    pub(crate) fn range<'a>(
-        &mut self,
-        range: Range,
-        lookup: &impl Fn(Cell) -> Option<&'a Held>,
-    ) -> Result<(), FormulaError> {
+    pub(crate) fn range(&mut self, range: Range, values: &Values) -> Result<(), FormulaError> {
         let start = self.len;
         let mut copy = String::new();
-        for held in range.cells().filter_map(lookup) {
+        for (_, held) in values.filled(range) {
             if let Held::Error(error) = held {
                 return Err(*error);
             }
             let text = text_of(held);
             self.grow(text.len())?;
             if self.copied + self.len - start <= MAX_COPIED_BYTES {
-                copy.push_str(&text.whole(lookup));
+                copy.push_str(&text.whole(values));
             }
         }
         let added = self.len - start;
@@ -163,7 +187,7 @@ impl Join {
         Ok(())
     }
 
-    pub(crate) fn finish<'a>(self, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> Text {
+    pub(crate) fn finish(self, values: &Values) -> Text {
         if let [Part::Text(text)] = &self.parts[..] {
             return text.clone();
         }
@@ -174,7 +198,7 @@ impl Join {
         if joined.len > MAX_COPIED_BYTES {
             Text::Joined(Rc::new(joined))
         } else {
-            Text::Whole(joined.write(lookup).into())
+            Text::Whole(joined.write(values).into())
         }
     }
 }
