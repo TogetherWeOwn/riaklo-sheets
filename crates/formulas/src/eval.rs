@@ -70,12 +70,10 @@ fn number(value: &Value) -> Result<f64, FormulaError> {
     }
 }
 
-/// Whether two amounts differ only past 15 significant digits, as 68.18+81.67 and
-/// 149.85 do. Whole numbers are exact in a double, so they never count as close.
+/// Whether two amounts differ only by binary rounding, as 68.18+81.67 and 149.85
+/// do. Two whole numbers are exact in a double, so any gap between them is real.
 fn close(left: f64, right: f64) -> bool {
-    (left.fract() != 0.0 || right.fract() != 0.0)
-        && (left - right).abs() <= left.abs() * 1e-14
-        && decimal(left) == decimal(right)
+    (left.fract() != 0.0 || right.fract() != 0.0) && (left - right).abs() <= left.abs() * 1e-15
 }
 
 fn add(left: f64, right: f64) -> f64 {
@@ -269,16 +267,12 @@ fn aggregate<'a>(
     }
 }
 
-/// The number at 15 significant digits, the most a double always keeps. It turns
-/// 176.7*0.35, stored as 61.84499999999999, back into 61.845.
-fn decimal(number: f64) -> f64 {
-    format!("{number:.14e}").parse().unwrap_or(number)
-}
-
 fn round(number: f64, places: i32) -> FormulaResult {
-    let keeps_15_digits = number.abs() < 10_f64.powi(15 - places);
-    let number = if number.fract() != 0.0 && keeps_15_digits {
-        decimal(number)
+    // 176.7*0.35 is stored as 61.84499999999999. Read it as the 15-digit decimal
+    // it stands for, unless the digits to keep reach that far.
+    let decimal: f64 = format!("{number:.14e}").parse().unwrap_or(number);
+    let number = if number.abs() < 10_f64.powi(14 - places) && close(number, decimal) {
+        decimal
     } else {
         number
     };

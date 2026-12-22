@@ -6,9 +6,9 @@
 //! visit cells in row order. Numeric aggregates skip blanks, text and
 //! booleans, while COUNTA counts all occupied values, including errors.
 //!
-//! Amounts that agree to 15 significant digits are equal, and subtracting one
-//! from the other gives 0. ROUND rounds the number at 15 significant digits.
-//! Whole numbers keep every digit a double holds.
+//! Amounts within one part in 10^15 of each other are equal, and subtracting one
+//! from the other gives 0. ROUND ignores a gap that small too. Two whole numbers
+//! are compared exactly.
 //!
 //! IF evaluates the selected result only. Both branches still contribute
 //! dependencies, so a circular reference through either branch is a cycle.
