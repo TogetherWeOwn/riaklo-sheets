@@ -59,11 +59,34 @@ Confirm the expected revision and support pages and watch the error rate.
 
 ### Before you withdraw or roll back
 
-Set `SHEETS_PRODUCTION_LIVE` to `false` and wait for any running deploy to end.
+Both take Sheets away from every member, including those who can still work.
+Change nothing until the release thread holds both of these for this release:
+
+- **Evidence that it harms members now**, such as saves or opens that fail, lost
+  work, or a sheet shown to the wrong person. Record request IDs from Logs or
+  Traces, or the same failure reproduced on the production site with a test
+  account. Never record member content.
+- **The Release Reviewer's approval of the exact step**, either to withdraw this
+  release or to roll it back to a named pair. Approval of one does not cover the
+  other.
+
+Missing or unclear history is not evidence of harm. That includes an incomplete
+release record, a failed, cancelled or missing deploy run, a version without
+`GIT_SHA`, and a version list that shows no earlier release. If that is all you
+have, leave the hostname, both Workers and `SHEETS_PRODUCTION_LIVE` as they are,
+and give what you found to the Release Reviewer.
+
+With both recorded, and for a rollback only once step 1 below has found the pair,
+set `SHEETS_PRODUCTION_LIVE` to `false` and wait for any running deploy to end.
 Otherwise the next merge puts `main` back and attaches the hostname again. Keep
 both Workers, their versions and D1.
 
 ### Withdraw a first release
+
+Do this only with the evidence and approval above, and only when leaving the
+release up until the fix lands is worse for members than taking it down. Being a
+first release is not a reason to withdraw, and finding no earlier pair does not
+prove that this is one.
 
 The first release with the signed client has no earlier pair to go back to. Detach
 the public hostname from the web Worker in the Cloudflare dashboard (Workers →
@@ -77,13 +100,16 @@ attaches the hostname again.
 
 ### Roll the web and API Workers back as a pair
 
-Do this only when members cannot work and the fix has to wait.
+Do this only when members cannot work, the fix has to wait, and you have the
+evidence and approval above.
 
 1. Find the last good version of each Worker in the release record or with
    `versions list`. In the JSON, `GIT_SHA` names the commit it was built from.
    Both versions must name the same commit, and that commit must pass the check
    above. API versions from before releases recorded it have none. Do not guess
    their commit, and do not use them.
+   If you do not find such a pair, stop here and change nothing. That is not a
+   reason to withdraw.
 
    ```sh
    npx wrangler versions list --name sheets-web
@@ -104,7 +130,8 @@ Do this only when members cannot work and the fix has to wait.
    newest deployment serves the chosen version at 100%.
 5. Attach the hostname to `sheets-web` again. The pages must answer with that
    commit in `X-App-Revision`. That header covers only the web Worker, so rely on
-   step 1 for the API. If anything is off, detach it and fix forward.
+   step 1 for the API. If it keeps answering with an error or another commit,
+   detach it again under the same approval and fix forward.
 6. Keep `SHEETS_PRODUCTION_LIVE` at `false` until the fix is on `main`, because
    the next deploy ships `main`.
 
