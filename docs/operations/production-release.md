@@ -32,15 +32,86 @@ enabling the editor.
 
 ## Rollback
 
-Stop ingress by removing the web Custom Domain in Cloudflare and check the
-host can no longer reach the Worker. Switch off `SHEETS_PRODUCTION_LIVE` and
-keep D1 intact. For a first release, this is the rollback.
+### Never go back to an unsigned storage client
 
-For later releases, note both prior Worker versions before relying on a
-deploy. A migration only adds (see [03_release.md](./03_release.md)), so the
-previous Worker keeps working against the new schema. Merge a revert, or run
-**Deploy production** on `main` once the revert is there, and confirm the
-expected revision and support pages and watch the error rate.
+Workers adds a `cache-control` header to storage requests, and Kofra refuses it
+unless the client signed it. With storage on, a build with an unsigned client
+still deploys green, and then every save and every open of a saved sheet fails.
+The release smoke never opens a saved sheet, so it does not notice. The
+`kofra-s3-v0.1.0` tag is unsigned.
+
+Do not merge a revert that moves the `kofra-s3` pin back, do not pin a core commit
+that dropped the signing, and do not promote an older Worker version built with
+either. To check a commit, take its `kofra-s3` revision from `Cargo.lock` and run
+this in a checkout of TogetherWeOwn/riaklo. No output means the client is
+unsigned.
+
+```sh
+git grep presign_get_no_store <core-commit> -- crates/kofra-s3/src/lib.rs
+```
+
+### Fix forward
+
+Prefer this while members can still work. Merge the fix, or a revert that leaves
+the storage client alone. The deploy rebuilds both Workers from that commit. To
+redeploy the current commit without a merge, run **Deploy production** on `main`.
+Confirm the expected revision and support pages and watch the error rate.
+
+### Before you withdraw or roll back
+
+Set `SHEETS_PRODUCTION_LIVE` to `false` and wait for any running deploy to end.
+Otherwise the next merge puts `main` back and attaches the hostname again. Keep
+both Workers, their versions and D1.
+
+### Withdraw a first release
+
+The first release with the signed client has no earlier pair to go back to. Detach
+the public hostname from the web Worker in the Cloudflare dashboard (Workers →
+sheets-web → Domains). Read back that the mapping is gone and that the hostname no
+longer reaches the Worker.
+
+Then fix forward. Merge the fix, check that nothing else uses the hostname,
+because the deploy takes it from another Worker or DNS record without asking, set
+`SHEETS_PRODUCTION_LIVE` to `true` and run **Deploy production** on `main`. It
+attaches the hostname again.
+
+### Roll the web and API Workers back as a pair
+
+Do this only when members cannot work and the fix has to wait.
+
+1. Find the last good version of each Worker in the release record or with
+   `versions list`. In the JSON, `GIT_SHA` names the commit it was built from.
+   Both versions must name the same commit, and that commit must pass the check
+   above. API versions from before releases recorded it have none. Do not guess
+   their commit, and do not use them.
+
+   ```sh
+   npx wrangler versions list --name sheets-web
+   npx wrangler versions view <version-id> --name sheets-web --json
+   npx wrangler versions list --name sheets-api
+   npx wrangler versions view <version-id> --name sheets-api --json
+   ```
+2. Detach the hostname as for a first release and wait until it no longer answers.
+   The Workers change one after the other, and members must not reach a mixed
+   pair.
+3. Roll both back.
+
+   ```sh
+   npx wrangler rollback <api-version-id> --name sheets-api
+   npx wrangler rollback <web-version-id> --name sheets-web
+   ```
+4. Run `npx wrangler deployments list --name <worker>` for both and check that the
+   newest deployment serves the chosen version at 100%.
+5. Attach the hostname to `sheets-web` again. The pages must answer with that
+   commit in `X-App-Revision`. That header covers only the web Worker, so rely on
+   step 1 for the API. If anything is off, detach it and fix forward.
+6. Keep `SHEETS_PRODUCTION_LIVE` at `false` until the fix is on `main`, because
+   the next deploy ships `main`.
+
+Migrations only add (see [03_release.md](./03_release.md)), so an earlier pair
+runs on the current D1 schema.
+
+### Preview sites
 
 If a preview deploy is interrupted, delete its site after the run ends
 (`PR_NUMBER` is the pull request number):
