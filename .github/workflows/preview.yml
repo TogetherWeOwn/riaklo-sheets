@@ -145,6 +145,14 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: bash .github/scripts/resolve-preview.sh
 
+      # Before the delete, so a deleted site never leaves its label for a reopened PR to
+      # deploy from, and a label added while the delete runs is kept as a new request.
+      - name: Clear the label of a closed PR
+        if: steps.resolve.outputs.clear_label == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label preview
+
       - name: Setup the web app
         if: steps.resolve.outputs.skip != 'true'
         uses: ./.github/actions/setup-ci-deps
@@ -182,7 +190,7 @@ jobs:
 
       # As in preview-cleanup.yml: the label is what makes a later teardown retry.
       - name: Restore the teardown marker after a failed delete
-        if: failure() && steps.resolve.outputs.gone == 'true'
+        if: (failure() || cancelled()) && steps.resolve.outputs.gone == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label preview

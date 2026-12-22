@@ -2,8 +2,9 @@
 # Decides whether a preview deploy is still wanted and which CI run built its bundle.
 # The PR must still be open, labeled `preview` and at the commit CI built, and the
 # run's `sheets-release-worker` bundle must not have expired. Writes skip=true|false,
-# run_id, and gone=true for a closed or unlabeled PR, whose site must go, to
-# $GITHUB_OUTPUT. Runs from the default branch; it never reads PR code.
+# run_id, and gone=true for a closed or unlabeled PR, whose site must go, with
+# clear_label=true if it still has the label, to $GITHUB_OUTPUT. Runs from the default
+# branch; it never reads PR code.
 # Env: GH_TOKEN, GITHUB_REPOSITORY, EVENT, PR_NUMBER, HEAD_SHA, RUN_ID (workflow_run only).
 set -euo pipefail
 
@@ -15,7 +16,7 @@ skip() {
 
 pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels,headRefOid)
 if ! jq -e '.state == "OPEN" and any(.labels[]; .name == "preview")' <<< "$pr" > /dev/null; then
-  echo "gone=true" >> "$GITHUB_OUTPUT"
+  printf 'gone=true\nclear_label=%s\n' "$(jq 'any(.labels[]; .name == "preview")' <<< "$pr")" >> "$GITHUB_OUTPUT"
   skip "PR #$PR_NUMBER is closed or not labeled preview; not deploying."
 fi
 jq -e --arg sha "$HEAD_SHA" '.headRefOid == $sha' <<< "$pr" > /dev/null \
