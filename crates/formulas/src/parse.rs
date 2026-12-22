@@ -1,4 +1,6 @@
-use crate::{Cell, Formula, FormulaError, Range, Value};
+use crate::eval::Held;
+use crate::number::Number;
+use crate::{Cell, Formula, FormulaError, Range};
 
 const MAX_FORMULA_BYTES: usize = 16 * 1024;
 const MAX_NESTING: usize = 64;
@@ -6,7 +8,7 @@ const MAX_TERMS: usize = 256;
 const MAX_REFERENCES: usize = 10_000;
 
 pub(crate) enum Expr {
-    Literal(Value),
+    Literal(Held),
     Reference(Cell),
     Range(Range),
     Negate(Box<Self>),
@@ -168,7 +170,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
         if self.consume("+") {
             return Ok(Expr::Binary(
                 Binary::Add,
-                Box::new(Expr::Literal(Value::Number(0.0))),
+                Box::new(Expr::Literal(Number::ZERO.into())),
                 Box::new(self.primary(depth + 1)?),
             ));
         }
@@ -202,7 +204,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
                 text.push('"');
                 self.rest = rest;
             } else {
-                return Ok(Expr::Literal(Value::Text(text)));
+                return Ok(Expr::Literal(text.into()));
             }
         }
     }
@@ -218,15 +220,12 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
             self.rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
             self.take_while(|ch| ch.is_ascii_digit());
         }
-        let number = start[..start.len() - self.rest.len()]
-            .parse::<f64>()
-            .map_err(|_| FormulaError::Value)?;
-        let value = if number.is_finite() {
-            Value::Number(number)
-        } else {
-            Value::Error(FormulaError::Value)
-        };
-        Ok(Expr::Literal(value))
+        let text = &start[..start.len() - self.rest.len()];
+        text.parse::<f64>().map_err(|_| FormulaError::Value)?;
+        let too_large = FormulaError::Value.into();
+        Ok(Expr::Literal(
+            Number::written(text).map_or(too_large, Held::from),
+        ))
     }
 
     fn identifier(&mut self, depth: usize) -> Result<Expr, FormulaError> {
@@ -244,7 +243,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
             }
             return Ok(match Function::named(token) {
                 Some(function) => Expr::Call(function, args),
-                None => Expr::Literal(Value::Error(FormulaError::Name)),
+                None => Expr::Literal(FormulaError::Name.into()),
             });
         }
         if self.consume(":") {
@@ -252,25 +251,25 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
             let end = self.take_while(identifier_char);
             return Ok(match ((self.address)(token), (self.address)(end)) {
                 (Ok(first), Ok(last)) => Expr::Range(Range { first, last }),
-                _ => Expr::Literal(Value::Error(FormulaError::Ref)),
+                _ => Expr::Literal(FormulaError::Ref.into()),
             });
         }
 
         if token.eq_ignore_ascii_case("TRUE") {
-            return Ok(Expr::Literal(Value::Boolean(true)));
+            return Ok(Expr::Literal(true.into()));
         }
         if token.eq_ignore_ascii_case("FALSE") {
-            return Ok(Expr::Literal(Value::Boolean(false)));
+            return Ok(Expr::Literal(false.into()));
         }
 
         let digits = token.trim_start_matches(|ch: char| ch.is_ascii_alphabetic());
         if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return Ok(match (self.address)(token) {
                 Ok(cell) => Expr::Reference(cell),
-                Err(error) => Expr::Literal(Value::Error(error)),
+                Err(error) => Expr::Literal(error.into()),
             });
         }
-        Ok(Expr::Literal(Value::Error(FormulaError::Name)))
+        Ok(Expr::Literal(FormulaError::Name.into()))
     }
 
     fn consume(&mut self, token: &str) -> bool {

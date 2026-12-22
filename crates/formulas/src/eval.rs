@@ -1,178 +1,139 @@
 use std::cmp::Ordering;
 
+use crate::number::{Number, Total};
 use crate::parse::{Binary, Expr, Function};
 use crate::{Cell, FormulaError, Value};
 
 const MAX_CONCAT_BYTES: usize = 16 * 1024;
 
-type FormulaResult = Result<Value, FormulaError>;
+/// What a cell or a step of a formula holds: the value to show, and the number
+/// that formulas calculate with when the value counts as one.
+#[derive(Clone)]
+pub(crate) struct Held {
+    pub(crate) value: Value,
+    number: Option<Number>,
+}
 
-pub(crate) fn literal(input: &str) -> Value {
-    let trimmed = input.trim();
-    if let Ok(number) = trimmed.parse::<f64>() {
-        if number.is_finite() {
-            return Value::Number(without_negative_zero(number));
+impl From<Number> for Held {
+    fn from(number: Number) -> Self {
+        Self {
+            value: Value::Number(number.shown()),
+            number: Some(number),
         }
     }
+}
+
+impl From<bool> for Held {
+    fn from(boolean: bool) -> Self {
+        Self {
+            value: Value::Boolean(boolean),
+            number: Some(Number::from(usize::from(boolean))),
+        }
+    }
+}
+
+impl From<String> for Held {
+    fn from(text: String) -> Self {
+        Self {
+            value: Value::Text(text),
+            number: None,
+        }
+    }
+}
+
+impl From<FormulaError> for Held {
+    fn from(error: FormulaError) -> Self {
+        Self {
+            value: Value::Error(error),
+            number: None,
+        }
+    }
+}
+
+impl Held {
+    const BLANK: Self = Self {
+        value: Value::Blank,
+        number: Some(Number::ZERO),
+    };
+
+    fn number(&self) -> Result<Number, FormulaError> {
+        self.number.ok_or(FormulaError::Value)
+    }
+
+    fn truth(&self) -> Result<bool, FormulaError> {
+        Ok(self.number()?.shown() != 0.0)
+    }
+}
+
+type FormulaResult = Result<Held, FormulaError>;
+
+pub(crate) fn literal(input: &str) -> Held {
+    let trimmed = input.trim();
+    if let Some(number) = Number::written(trimmed) {
+        return number.into();
+    }
     if trimmed.eq_ignore_ascii_case("TRUE") {
-        return Value::Boolean(true);
+        return true.into();
     }
     if trimmed.eq_ignore_ascii_case("FALSE") {
-        return Value::Boolean(false);
+        return false.into();
     }
-    Value::Text(input.to_owned())
+    input.to_owned().into()
 }
 
-pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> Value {
-    eval(expr, lookup).unwrap_or_else(Value::Error)
+pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> Held {
+    eval(expr, lookup).unwrap_or_else(Held::from)
 }
 
-fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
+fn eval<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> FormulaResult {
     match expr {
-        Expr::Literal(value) => checked(value.clone()),
+        Expr::Literal(held) => checked(held),
         Expr::Reference(cell) => reference(*cell, lookup),
         Expr::Range(_) => Err(FormulaError::Value),
-        Expr::Negate(inner) => finite(-number(&eval(inner, lookup)?)?),
+        Expr::Negate(inner) => Ok(eval(inner, lookup)?.number()?.negated().into()),
         Expr::Binary(op, left, right) => binary(*op, eval(left, lookup)?, eval(right, lookup)?),
         Expr::Call(function, args) => call(*function, args, lookup),
     }
 }
 
-fn reference<'a>(cell: Cell, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> FormulaResult {
-    checked(lookup(cell).unwrap_or(&Value::Blank).clone())
+fn reference<'a>(cell: Cell, lookup: &impl Fn(Cell) -> Option<&'a Held>) -> FormulaResult {
+    lookup(cell).map_or(Ok(Held::BLANK), checked)
 }
 
-fn checked(value: Value) -> FormulaResult {
-    match value {
+fn checked(held: &Held) -> FormulaResult {
+    match held.value {
         Value::Error(error) => Err(error),
-        value => Ok(value),
+        _ => Ok(held.clone()),
     }
 }
 
-fn finite(number: f64) -> FormulaResult {
-    if number.is_finite() {
-        Ok(Value::Number(without_negative_zero(number)))
-    } else {
-        Err(FormulaError::Value)
-    }
+fn finite(number: Option<Number>) -> FormulaResult {
+    number.map(Held::from).ok_or(FormulaError::Value)
 }
 
-fn without_negative_zero(number: f64) -> f64 {
-    number + 0.0
-}
-
-fn number(value: &Value) -> Result<f64, FormulaError> {
-    match value {
-        Value::Number(number) => Ok(*number),
-        Value::Boolean(boolean) => Ok(f64::from(u8::from(*boolean))),
-        Value::Blank => Ok(0.0),
-        _ => Err(FormulaError::Value),
-    }
-}
-
-/// A number as the decimal it is written as: `digits` times ten to the `exponent`.
-#[derive(Clone, Copy)]
-struct Decimal {
-    digits: i128,
-    exponent: i32,
-}
-
-impl Decimal {
-    const ZERO: Self = Self {
-        digits: 0,
-        exponent: 0,
-    };
-
-    /// None for a number that is not known to be a decimal. A rounded quotient such
-    /// as 1/3 almost always takes 15 digits or more. So do cents on a large amount,
-    /// and below 2^46 a double tells any two cents apart.
-    fn new(number: f64) -> Option<Self> {
-        let text = format!("{number:e}");
-        let (digits, exponent) = text.split_once('e')?;
-        let places = digits.split_once('.').map_or(0, |(_, places)| places.len());
-        let exponent = exponent.parse::<i32>().ok()? - places as i32;
-        let cents = exponent >= -2 && number.abs() < 2_f64.powi(46);
-        let limit = if cents { 16 } else { 14 };
-        (places < limit).then_some(Self {
-            digits: digits.replace('.', "").parse().ok()?,
-            exponent,
-        })
-    }
-
-    /// Both digits at the smaller exponent, unless they are too far apart.
-    fn aligned(self, other: Self) -> Option<(i128, i128, i32)> {
-        let exponent = self.exponent.min(other.exponent);
-        let digits = |decimal: Self| {
-            let shift = decimal.exponent.abs_diff(exponent);
-            10_i128.checked_pow(shift)?.checked_mul(decimal.digits)
-        };
-        Some((digits(self)?, digits(other)?, exponent))
-    }
-
-    fn plus(self, other: Self) -> Option<Self> {
-        let (left, right, exponent) = self.aligned(other)?;
-        Some(Self {
-            digits: left.checked_add(right)?,
-            exponent,
-        })
-    }
-
-    fn times(self, other: Self) -> Self {
-        Self {
-            digits: self.digits * other.digits,
-            exponent: self.exponent + other.exponent,
-        }
-    }
-
-    /// The quotient when it ends, as 0.57/3 does. One that does not end stays
-    /// binary, because 1.1/3*3 is then 1.1 and not 1.0999999999999999.
-    fn over(self, other: Self) -> Option<f64> {
-        let (left, right, _) = self.aligned(other)?;
-        let quotient = left as f64 / right as f64;
-        let (product, left, _) = Self::new(quotient)?.times(other).aligned(self)?;
-        (product == left).then_some(quotient)
-    }
-
-    fn number(self) -> Option<f64> {
-        format!("{}e{}", self.digits, self.exponent).parse().ok()
-    }
-}
-
-fn add(left: f64, right: f64) -> f64 {
-    let decimal = || Decimal::new(left)?.plus(Decimal::new(right)?)?.number();
-    decimal().unwrap_or(left + right)
-}
-
-fn multiply(left: f64, right: f64) -> f64 {
-    let decimal = || Decimal::new(left)?.times(Decimal::new(right)?).number();
-    decimal().unwrap_or(left * right)
-}
-
-fn divide(left: f64, right: f64) -> f64 {
-    let decimal = || Decimal::new(left)?.over(Decimal::new(right)?);
-    decimal().unwrap_or(left / right)
-}
-
-fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
+fn binary(op: Binary, left: Held, right: Held) -> FormulaResult {
     use Binary::*;
 
     match op {
-        Add => finite(add(number(&left)?, number(&right)?)),
-        Subtract => finite(add(number(&left)?, -number(&right)?)),
-        Multiply => finite(multiply(number(&left)?, number(&right)?)),
+        Add => finite(left.number()?.plus(right.number()?)),
+        Subtract => finite(left.number()?.plus(right.number()?.negated())),
+        Multiply => finite(left.number()?.times(right.number()?)),
         Divide => {
-            let numerator = number(&left)?;
-            let denominator = number(&right)?;
-            if denominator == 0.0 {
+            let numerator = left.number()?;
+            let denominator = right.number()?;
+            if denominator.shown() == 0.0 {
                 return Err(FormulaError::DivZero);
             }
-            finite(divide(numerator, denominator))
+            finite(numerator.over(denominator))
         }
         Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
-            let ordering = match (&left, &right) {
+            let ordering = match (&left.value, &right.value) {
                 (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
                 (Value::Text(_), _) | (_, Value::Text(_)) => None,
-                _ => number(&left)?.partial_cmp(&number(&right)?),
+                _ => {
+                    let (left, right) = (left.number()?, right.number()?);
+                    left.shown().partial_cmp(&right.shown())
+                }
             };
             let result = match op {
                 Equal => ordering == Some(Ordering::Equal),
@@ -189,7 +150,7 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
                 }
                 _ => unreachable!(),
             };
-            Ok(Value::Boolean(result))
+            Ok(result.into())
         }
     }
 }
@@ -197,33 +158,40 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
 fn call<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a Held>,
 ) -> FormulaResult {
     use Function::*;
 
     match (function, args) {
         (If, [condition, yes, no @ ..]) if no.len() <= 1 => {
-            if number(&eval(condition, lookup)?)? != 0.0 {
+            if eval(condition, lookup)?.truth()? {
                 eval(yes, lookup)
             } else {
                 no.first()
-                    .map_or(Ok(Value::Boolean(false)), |expr| eval(expr, lookup))
+                    .map_or(Ok(false.into()), |expr| eval(expr, lookup))
             }
         }
-        (Abs, [arg]) => finite(number(&eval(arg, lookup)?)?.abs()),
+        (Abs, [arg]) => {
+            let number = eval(arg, lookup)?.number()?;
+            Ok(if number.shown() < 0.0 {
+                number.negated().into()
+            } else {
+                number.into()
+            })
+        }
         (Round, [arg, digits]) => {
-            let number_to_round = number(&eval(arg, lookup)?)?;
-            let digits = number(&eval(digits, lookup)?)?;
+            let number = eval(arg, lookup)?.number()?;
+            let digits = eval(digits, lookup)?.number()?.shown();
             if !(-308.0..=308.0).contains(&digits) || digits.fract() != 0.0 {
                 return Err(FormulaError::Value);
             }
-            round(number_to_round, digits as i32)
+            finite(number.rounded(digits as i32))
         }
         (And | Or, [_, ..]) => {
             let and = matches!(function, And);
             let mut result = and;
-            visit_args(args, lookup, |value| {
-                let truth = number(&value?)? != 0.0;
+            visit_args(args, lookup, |held| {
+                let truth = held?.truth()?;
                 result = if and {
                     result && truth
                 } else {
@@ -231,10 +199,10 @@ fn call<'a>(
                 };
                 Ok(())
             })?;
-            Ok(Value::Boolean(result))
+            Ok(result.into())
         }
         (CountA, _) => {
-            let count: usize = args
+            let count = args
                 .iter()
                 .map(|arg| match arg {
                     Expr::Range(range) => {
@@ -243,13 +211,13 @@ fn call<'a>(
                     Expr::Reference(cell) => usize::from(lookup(*cell).is_some()),
                     _ => 1,
                 })
-                .sum();
-            Ok(Value::Number(count as f64))
+                .sum::<usize>();
+            Ok(Number::from(count).into())
         }
         (Concat, _) => {
             let mut text = String::new();
-            visit_args(args, lookup, |value| {
-                let part = match value? {
+            visit_args(args, lookup, |held| {
+                let part = match held?.value {
                     Value::Text(text) => text,
                     other => other.to_string(),
                 };
@@ -259,7 +227,7 @@ fn call<'a>(
                 text.push_str(&part);
                 Ok(())
             })?;
-            Ok(Value::Text(text))
+            Ok(text.into())
         }
         (Sum | Average | Min | Max | Count, _) => aggregate(function, args, lookup),
         _ => Err(FormulaError::Value),
@@ -268,7 +236,7 @@ fn call<'a>(
 
 fn visit_args<'a>(
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a Held>,
     mut step: impl FnMut(FormulaResult) -> Result<(), FormulaError>,
 ) -> Result<(), FormulaError> {
     for arg in args {
@@ -287,71 +255,34 @@ fn visit_args<'a>(
 fn aggregate<'a>(
     function: Function,
     args: &[Expr],
-    lookup: &impl Fn(Cell) -> Option<&'a Value>,
+    lookup: &impl Fn(Cell) -> Option<&'a Held>,
 ) -> FormulaResult {
-    let mut count = 0.0;
-    let mut total = 0.0;
-    let mut lost = 0.0;
-    let mut decimal = Some(Decimal::ZERO);
-    visit_args(args, lookup, |value| {
-        if let Value::Number(number) = value? {
-            total = match function {
-                Function::Min if count > 0.0 => number.min(total),
-                Function::Max if count > 0.0 => number.max(total),
-                Function::Min | Function::Max => number,
-                Function::Sum | Function::Average => {
-                    decimal = decimal.and_then(|total| total.plus(Decimal::new(number)?));
-                    // Carry what each addition rounds away, so a total that is
-                    // not decimal does not drift.
-                    let sum: f64 = total + number;
-                    lost += if total.abs() >= number.abs() {
-                        total - sum + number
-                    } else {
-                        number - sum + total
-                    };
-                    sum
+    let mut count = 0_usize;
+    let mut total = Total::ZERO;
+    let mut picked: Option<Number> = None;
+    visit_args(args, lookup, |held| {
+        let held = held?;
+        if let (Value::Number(_), Some(number)) = (held.value, held.number) {
+            count += 1;
+            match function {
+                Function::Min if picked.is_none_or(|least| number.shown() < least.shown()) => {
+                    picked = Some(number);
                 }
-                _ => total,
-            };
-            count += 1.0;
+                Function::Max if picked.is_none_or(|most| number.shown() > most.shown()) => {
+                    picked = Some(number);
+                }
+                Function::Sum | Function::Average => total.add(number),
+                _ => {}
+            }
         }
         Ok(())
     })?;
-    let sum = decimal.and_then(Decimal::number).unwrap_or(total + lost);
+    let count = Number::from(count);
     match function {
-        Function::Average if count == 0.0 => Err(FormulaError::DivZero),
-        Function::Average => {
-            let average = decimal.and_then(|total| total.over(Decimal::new(count)?));
-            finite(average.unwrap_or(sum / count))
-        }
-        Function::Count => Ok(Value::Number(count)),
-        Function::Sum => finite(sum),
-        _ => finite(total),
+        Function::Average if count.shown() == 0.0 => Err(FormulaError::DivZero),
+        Function::Average => finite(total.average(count)),
+        Function::Count => Ok(count.into()),
+        Function::Sum => finite(total.sum()),
+        _ => Ok(picked.unwrap_or(Number::ZERO).into()),
     }
-}
-
-fn round(number: f64, places: i32) -> FormulaResult {
-    // Round the decimal significand so values such as 1.005 keep their
-    // decimal tie instead of acquiring an error during binary scaling.
-    let decimal = format!("{:e}", number.abs());
-    let (significand, exponent) = decimal.split_once('e').expect("scientific notation");
-    let digits = significand.replace('.', "");
-    let exponent: i32 = exponent.parse().expect("scientific exponent");
-    let drop = digits.len() as i32 - 1 - exponent - places;
-    if drop <= 0 {
-        return finite(number);
-    }
-    if drop > digits.len() as i32 {
-        return finite(0.0);
-    }
-    let significand: u64 = digits.parse().expect("decimal significand");
-    let divisor = 10_u64.pow(drop as u32);
-    let rounded = (significand + divisor / 2) / divisor;
-    if rounded == 0 {
-        return finite(0.0);
-    }
-    let scaled: f64 = format!("{rounded}e{}", -places)
-        .parse()
-        .map_err(|_| FormulaError::Value)?;
-    finite(scaled.copysign(number))
 }
