@@ -21,6 +21,14 @@ from test_site_sweep import CF, http
 ROOT = Path(__file__).resolve().parents[2]
 WRANGLER = os.environ.get("SHEETS_WRANGLER", str(ROOT / "web/node_modules/.bin/wrangler"))
 BEACON = b"https://static.cloudflareinsights.com/beacon.min.js"
+# A test site may hold only these settings. stage() replaces them, the release profile keeps
+# them off, or they name nothing in the Cloudflare account.
+TEST_SETTINGS = {"name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls",
+                 "routes", "assets", "observability", "vars", "vars.APP_NAME", "vars.GIT_SHA"}
+TEST_ROLE_SETTINGS = {
+    "web": {"vars.SHEETS_ORIGIN", "services", "ratelimits", "analytics_engine_datasets"},
+    "api": {"triggers", "d1_databases", "d1_databases.SHEETS_DB"},
+}
 
 
 def cloudflare(method, path, body=None, *, statuses=(200,)):
@@ -126,7 +134,24 @@ def delete_resource(path):
     cloudflare("DELETE", path, statuses=(200, 204, 404))
 
 
+def require_test_values(web, api):
+    """Refuse a setting that a test site would take over from production."""
+    shared = []
+    for role, config in (("web", web), ("api", api)):
+        names = {
+            *config,
+            *(f"vars.{name}" for name, value in config["vars"].items() if value not in ("true", "false")),
+            *(f"d1_databases.{database['binding']}" for database in config.get("d1_databases", [])),
+            *(f"observability.{signal}.destinations" for signal in ("logs", "traces")
+              if "destinations" in config["observability"].get(signal, {})),
+        }
+        shared += [f"{role} {name}" for name in names - TEST_SETTINGS - TEST_ROLE_SETTINGS[role]]
+    if shared:
+        raise RuntimeError(f"stage() has no test value for these production settings: {', '.join(sorted(shared))}")
+
+
 def stage(web, api, sha, key, beacon_token, keep=False):
+    require_test_values(web, api)
     prefix = f"ts-riaklo-{key}"
     _, host = cloudflare("GET", "workers/subdomain")
     subdomain = host["subdomain"]
