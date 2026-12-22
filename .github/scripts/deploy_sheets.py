@@ -59,7 +59,7 @@ def configs(bundle, sha):
     if not list((bundle / "migrations").glob("*.sql")):
         raise RuntimeError("The bundle must include D1 migrations")
     web["assets"]["directory"] = str(bundle / "assets")
-    web["vars"]["GIT_SHA"] = sha
+    web["vars"]["GIT_SHA"] = api["vars"]["GIT_SHA"] = sha
     api["d1_databases"][0]["migrations_dir"] = str(bundle / "migrations")
     return web, api
 
