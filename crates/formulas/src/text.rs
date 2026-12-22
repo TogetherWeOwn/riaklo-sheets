@@ -11,6 +11,8 @@ use crate::{Cell, FormulaError, Range};
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// How much of its text a formula result copies before it refers to cells.
 const MAX_COPIED_BYTES: usize = 1024;
+/// How many cells and parts to read again before it is worth keeping their text.
+const MAX_READ_AGAIN: u64 = 256;
 
 #[derive(Clone)]
 pub(crate) enum Text {
@@ -27,6 +29,7 @@ pub(crate) struct Joined {
 
 enum Part {
     Text(Text),
+    Cell(Cell),
     Cells(Range),
 }
 
@@ -58,16 +61,17 @@ impl Text {
 impl Joined {
     fn one_cell(&self) -> Option<Cell> {
         match self.parts[..] {
-            [Part::Cells(range)] if range.len() == 1 => Some(range.first),
+            [Part::Cell(cell)] => Some(cell),
             _ => None,
         }
     }
 
-    /// Whether this text takes long enough to put together to keep it.
-    fn reads_range(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part, Part::Cells(range) if range.len() > 1))
+    fn reads(&self) -> u64 {
+        let cells = |part: &Part| match part {
+            Part::Text(_) | Part::Cell(_) => 1,
+            Part::Cells(range) => range.len(),
+        };
+        self.parts.iter().map(cells).sum()
     }
 
     fn texts<'s>(
@@ -75,35 +79,39 @@ impl Joined {
         values: &'s Values,
     ) -> impl Iterator<Item = (Option<Cell>, Cow<'s, Text>)> {
         self.parts.iter().flat_map(move |part| {
-            let (text, range) = match part {
-                Part::Text(text) => (Some((None, Cow::Borrowed(text))), None),
-                Part::Cells(range) => (None, Some(*range)),
+            let (one, range) = match *part {
+                Part::Text(ref text) => (Some((None, Cow::Borrowed(text))), None),
+                Part::Cell(cell) => {
+                    let held = values.get(cell);
+                    (held.map(|held| (Some(cell), text_of(held))), None)
+                }
+                Part::Cells(range) => (None, Some(range)),
             };
             let cells = range.into_iter().flat_map(|range| values.filled(range));
-            text.into_iter()
+            one.into_iter()
                 .chain(cells.map(|(cell, held)| (Some(cell), text_of(held))))
         })
     }
 
     fn write(&self, values: &Values) -> String {
         let mut whole = String::with_capacity(self.len);
+        let mut reads = 0;
         // Use an explicit stack because long chains must also work on wasm32.
-        let mut stack = vec![(None, 0, self.texts(values))];
-        while let Some((cell, start, texts)) = stack.last_mut() {
+        let mut stack = vec![(None, 0, self, self.texts(values))];
+        while let Some((cell, start, joined, texts)) = stack.last_mut() {
             match texts.next() {
                 Some((cell, Cow::Borrowed(Text::Joined(joined)))) => {
                     match cell.and_then(|cell| values.kept_text(cell)) {
                         Some(kept) => whole.push_str(&kept),
-                        None => {
-                            let cell = cell.filter(|_| joined.reads_range());
-                            stack.push((cell, whole.len(), joined.texts(values)));
-                        }
+                        None => stack.push((cell, whole.len(), joined, joined.texts(values))),
                     }
                 }
                 Some((_, text)) => whole.push_str(&text.whole(values)),
                 None => {
-                    if let Some(cell) = *cell {
+                    reads += joined.reads();
+                    if let Some(cell) = cell.filter(|_| reads > MAX_READ_AGAIN) {
                         values.keep_text(cell, whole[*start..].into());
+                        reads = 0;
                     }
                     stack.pop();
                 }
@@ -131,7 +139,7 @@ pub(crate) fn read(cell: Cell, held: &Held) -> Held {
         Held::Text(Text::Joined(joined)) if joined.one_cell().is_none() => {
             Held::Text(Text::Joined(Rc::new(Joined {
                 len: joined.len,
-                parts: Box::new([Part::Cells(Range::new(cell, cell))]),
+                parts: Box::new([Part::Cell(cell)]),
             })))
         }
         _ => held.clone(),
@@ -179,7 +187,11 @@ impl Join {
         }
         let added = self.len - start;
         if self.copied + added > MAX_COPIED_BYTES {
-            self.parts.push(Part::Cells(range));
+            self.parts.push(if range.len() == 1 {
+                Part::Cell(range.first)
+            } else {
+                Part::Cells(range)
+            });
         } else if added > 0 {
             self.copied += added;
             self.parts.push(Part::Text(Text::Whole(copy.into())));

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use crate::eval::Held;
 use crate::{Block, Cell, HashMap, Range, RANGE_BLOCK_ROWS};
 
-/// Room for 256 of the longest texts that a formula can make.
-const MAX_KEPT_BYTES: usize = 4 * 1024 * 1024;
+/// Recent and older texts each have room for 128 of the longest that a formula can make.
+const MAX_RECENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Values {
@@ -18,11 +18,35 @@ pub(crate) struct Values {
     kept: RefCell<Kept>,
 }
 
-/// Long texts put together since the last calculation started.
+/// Long texts put together since the last calculation started. When the recent
+/// ones run out of room, the older ones that nobody read since then go.
 #[derive(Default)]
 struct Kept {
-    texts: HashMap<Cell, Rc<str>>,
-    bytes: usize,
+    recent: HashMap<Cell, Rc<str>>,
+    recent_bytes: usize,
+    older: HashMap<Cell, Rc<str>>,
+}
+
+impl Kept {
+    fn get(&mut self, cell: Cell) -> Option<Rc<str>> {
+        if let Some(text) = self.recent.get(&cell) {
+            return Some(text.clone());
+        }
+        let text = self.older.remove(&cell)?;
+        self.insert(cell, text.clone());
+        Some(text)
+    }
+
+    fn insert(&mut self, cell: Cell, text: Rc<str>) {
+        if self.recent_bytes + text.len() > MAX_RECENT_BYTES {
+            self.older = std::mem::take(&mut self.recent);
+            self.recent_bytes = 0;
+        }
+        self.recent_bytes += text.len();
+        if let Some(previous) = self.recent.insert(cell, text) {
+            self.recent_bytes -= previous.len();
+        }
+    }
 }
 
 impl Values {
@@ -81,19 +105,11 @@ impl Values {
     }
 
     pub(crate) fn kept_text(&self, cell: Cell) -> Option<Rc<str>> {
-        self.kept.borrow().texts.get(&cell).cloned()
+        self.kept.borrow_mut().get(cell)
     }
 
     pub(crate) fn keep_text(&self, cell: Cell, text: Rc<str>) {
-        let mut kept = self.kept.borrow_mut();
-        if kept.texts.contains_key(&cell) {
-            return;
-        }
-        if kept.bytes + text.len() > MAX_KEPT_BYTES {
-            *kept = Kept::default();
-        }
-        kept.bytes += text.len();
-        kept.texts.insert(cell, text);
+        self.kept.borrow_mut().insert(cell, text);
     }
 
     /// Call this before cells change, because a kept text can include them.
