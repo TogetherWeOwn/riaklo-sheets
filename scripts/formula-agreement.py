@@ -352,6 +352,7 @@ CAUSES = {
     "typed apostrophe": ("keeps it", "drops it and stores text"),
     # Calc is the one that is off.
     "Calc keeps binary noise": ("the decimal answer, 0.3 for 0.1+0.2", "the binary answer, 0.30000000000000004"),
+    "Calc drops a small remainder": ("what is left, 0.01 for 10000000000000.01-10000000000000", "0"),
     "Calc rounds the last digit": ("the correctly rounded result", "one unit off in the last digit"),
     "Calc number range": ("keeps 5e-324, and 1e400 as text", "reads 0 and 1.797e308"),
 }
@@ -396,6 +397,12 @@ def joined(values, text):
 def exact(numbers):
     """Numbers as the decimals they are written as."""
     return [Fraction(repr(number)) for number in numbers]
+
+
+def decimal_totals(name, numbers):
+    """SUM or AVERAGE as a decimal. An average that does not end divides the rounded total."""
+    count = len(numbers) if name == "AVERAGE" else 1
+    return float(sum(exact(numbers)) / count), float(sum(exact(numbers))) / count
 
 
 def total(name, numbers):
@@ -525,13 +532,16 @@ class Comparison:
                     result = float(calc[1] == "TRUE") if calc[0] == "boolean" else calc[1]
                     if near(result, total(name, counted)):
                         return "boolean in a total"
-                elif near(calc[1], expected) and (ours[1] == expected or name in ("SUM", "AVERAGE") and ours[1] == float(
-                        sum(exact(numbers)) / (len(numbers) if name == "AVERAGE" else 1))):
+                elif near(calc[1], expected) and (
+                        ours[1] == expected or name in ("SUM", "AVERAGE") and ours[1] in decimal_totals(name, numbers)):
                     return "Calc rounds the last digit"
         if name in ARITHMETIC and node[0] == "binary" and both_numbers and kinds <= {"number", "boolean", "blank"}:
             sides = [value if kind == "number" else float(value == "TRUE") for kind, value in values]
-            if ours[1] == float(ARITHMETIC[name](*exact(sides))) and calc[1] == ARITHMETIC[name](*sides):
+            decimal, binary = float(ARITHMETIC[name](*exact(sides))), ARITHMETIC[name](*sides)
+            if ours[1] == decimal and calc[1] == binary:
                 return "Calc keeps binary noise"
+            if name in "+-" and calc[1] == 0 and ours[1] in (decimal, binary) and abs(binary) < abs(sides[0]) * 2**-48:
+                return "Calc drops a small remainder"
         if name in PRECEDENCE and node[0] == "binary":
             if PRECEDENCE[name] == 1 and "text" in kinds:
                 if kinds == {"text"}:
