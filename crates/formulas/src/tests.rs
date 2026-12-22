@@ -109,6 +109,20 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
 }
 
 #[test]
+fn never_shows_a_negative_zero() {
+    let formulas = ["=-A2", "=A3*A1", "=A3/A1", "=MIN(A4)", "=CONCAT(-A3)"];
+    let mut sheet = sheet(5, 2, &[("A1", "-5"), ("A3", "0"), ("A4", "-0")]);
+    for (row, formula) in (1..).zip(formulas) {
+        sheet.set(&format!("B{row}"), formula).unwrap();
+    }
+    sheet.recalculate();
+    for (row, formula) in (1..).zip(formulas) {
+        let shown = sheet.value(&format!("B{row}")).unwrap().to_string();
+        assert_eq!(shown, "0", "{formula}");
+    }
+}
+
+#[test]
 fn counta_counts_formula_cells_with_blank_results() {
     let mut sheet = sheet(4, 3, &[("B1", "=A1"), ("C1", "=COUNTA(B1:B2,B1,A1)")]);
     assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(2.0))]);
