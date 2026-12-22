@@ -436,7 +436,7 @@ class Comparison:
         node, ours, calc = self.sheet.cells[address], self.ours[address], self.calc[address]
         if isinstance(node, str):
             cause = ("typed apostrophe" if node[0] == "'" else
-                     "Calc number range" if node in ("1e400", "5e-324") else
+                     "Calc number range" if ours in (("text", "1e400"), ("number", 5e-324)) else
                      "typed number format" if ours == ("text", node) and calc[0] == "number" else None)
             return cause, f"{node}: {ours[1]!r}, {calc[1]!r}"
         operands = [node] if node[0] in ("ref", "range") else children(node)
@@ -487,7 +487,7 @@ class Comparison:
         numbers = [value for kind, value in values if kind == "number"]
         invalid = ours == ("error", "#VALUE!")
         both_numbers = ours[0] == calc[0] == "number"
-        size = sum(map(abs, numbers))
+        near = functools.partial(math.isclose, rel_tol=1e-14, abs_tol=1e-15 * sum(map(abs, numbers)))
         if ours[0] == "number" and calc == ("boolean", {0: "FALSE", 1: "TRUE"}.get(ours[1])):
             return "number shown as a boolean"
         if invalid and calc == ("error", 503):
@@ -497,7 +497,8 @@ class Comparison:
         if name in ("AND", "OR"):
             if invalid and "text" in kinds:
                 return "text in AND or OR"
-            if ours[0] == "boolean" and "blank" in kinds:
+            truths = [value == "TRUE" if kind == "boolean" else bool(value) for kind, value in values]
+            if "blank" in kinds and ours == ("boolean", str((all if name == "AND" else any)(truths)).upper()):
                 return "blank in AND or OR"
         if any(part[0] == "plus" and self.values(part[1]) == [BLANK] for operand in operands for part in nodes(operand)):
             return "unary plus"
@@ -507,20 +508,25 @@ class Comparison:
             return "error in COUNT"
         if name in ("SUM", "AVERAGE", "MIN", "MAX", "COUNT") and "error" not in kinds:
             expected = total(name, numbers) if numbers or name != "AVERAGE" else None
-            if expected is None or ours[0] == "number" and math.isclose(ours[1], expected, abs_tol=1e-13 * size):
+            if expected is None or ours[0] == "number" and near(ours[1], expected):
                 if "text" in kinds:
                     return "text argument in a total"
                 if "boolean" in kinds:
                     counted = numbers + [float(value == "TRUE") for kind, value in values if kind == "boolean"]
                     result = float(calc[1] == "TRUE") if calc[0] == "boolean" else calc[1]
-                    if math.isclose(result, total(name, counted), abs_tol=1e-13 * size):
+                    if near(result, total(name, counted)):
                         return "boolean in a total"
-                elif ours[1] == expected and math.isclose(calc[1], expected, abs_tol=1e-13 * size):
+                elif ours[1] == expected and near(calc[1], expected):
                     return "Calc rounds the last digit"
         if name in PRECEDENCE and node[0] == "binary":
             if PRECEDENCE[name] == 1 and "text" in kinds:
-                return ("text order" if kinds == {"text"} else "blank compared with text" if "blank" in kinds else
-                        "text compared with a number" if invalid else None)
+                if kinds == {"text"}:
+                    (_, left), (_, right) = values
+                    expected = {"=": left == right, "<>": left != right, "<": left < right, "<=": left <= right,
+                                ">": left > right, ">=": left >= right}[name]
+                    return "text order" if ours == ("boolean", str(expected).upper()) else None
+                if invalid or ours == {"=": ("boolean", "FALSE"), "<>": ("boolean", "TRUE")}.get(name):
+                    return "blank compared with text" if "blank" in kinds else "text compared with a number"
         if name == "ROUND" and invalid and values[-1][0] == "number" and values[-1][1] % 1:
             return "ROUND to a fractional digit count"
         if name == "ROUND" and len(numbers) == 2:
@@ -541,7 +547,6 @@ class Comparison:
 
 
 def compare(names):
-    """Compare one batch of sheets and return what each differing formula cell traces back to."""
     sheets = [Sheet(*name) for name in names]
     found = []
     with Calc() as calc:
