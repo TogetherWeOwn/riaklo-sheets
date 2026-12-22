@@ -123,6 +123,19 @@ fn never_shows_a_negative_zero() {
 }
 
 #[test]
+fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
+    for (formula, expected) in [
+        ("=SUM(492.53,713.58,-757.87)", "448.24"),
+        ("=SUM(0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1)", "1"),
+        ("=SUM(1e16,1,-1e16)", "1"),
+        ("=AVERAGE(43,-446.34,-1414.06,1414.06)", "-100.835"),
+    ] {
+        let sheet = sheet(1, 1, &[("A1", formula)]);
+        assert_eq!(sheet.value("A1").unwrap().to_string(), expected, "{formula}");
+    }
+}
+
+#[test]
 fn counta_counts_formula_cells_with_blank_results() {
     let mut sheet = sheet(4, 3, &[("B1", "=A1"), ("C1", "=COUNTA(B1:B2,B1,A1)")]);
     assert_values(&sheet, &[("B1", Value::Blank), ("C1", Value::Number(2.0))]);
