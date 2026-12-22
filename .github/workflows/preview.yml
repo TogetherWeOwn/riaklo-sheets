@@ -33,6 +33,7 @@ jobs:
         ) || (
           github.event_name == 'pull_request_target' &&
           github.event.label.name == 'preview' &&
+          github.event.pull_request.state == 'open' &&
           github.event.pull_request.head.repo.full_name == github.repository
         )
       )
@@ -44,6 +45,7 @@ jobs:
       pull-requests: read
     outputs:
       skip: ${{ steps.resolve.outputs.skip }}
+      clear_label: ${{ steps.resolve.outputs.clear_label }}
     steps:
       - name: Checkout main scripts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -68,7 +70,7 @@ jobs:
   core_mirror:
     name: Shared core mirror
     needs: [resolve]
-    if: needs.resolve.outputs.skip == 'false'
+    if: needs.resolve.outputs.skip == 'false' || needs.resolve.outputs.clear_label == 'true'
     runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -108,7 +110,8 @@ jobs:
   deploy_preview:
     name: Deploy preview
     needs: [resolve, core_mirror]
-    if: needs.resolve.outputs.skip == 'false'
+    # An old label goes on to the job as well: it finishes the teardown that left it.
+    if: needs.resolve.outputs.skip == 'false' || needs.resolve.outputs.clear_label == 'true'
     runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     # Job-level so that events which skip the job never take the group's pending
@@ -136,7 +139,7 @@ jobs:
 
       # The queue may have held this run behind a teardown or a newer push, so the
       # PR is checked again now that the group is ours. The run may also have taken the
-      # teardown's pending slot, so a closed or unlabeled PR loses its site here.
+      # teardown's pending slot, so a PR with no current preview request loses its site here.
       - id: resolve
         name: Resolve the CI bundle
         env:
@@ -145,9 +148,8 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: bash .github/scripts/resolve-preview.sh
 
-      # Before the delete, so a deleted site never leaves its label for a reopened PR to
-      # deploy from, and a label added while the delete runs is kept as a new request.
-      - name: Clear the label of a closed PR
+      # Before the delete, so a label added while the delete runs is kept as a new request.
+      - name: Clear the old label
         if: steps.resolve.outputs.clear_label == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
