@@ -241,7 +241,19 @@ fn aggregate<'a>(
     }
 }
 
+/// The number at 15 significant digits, the most a double always keeps. It turns
+/// 176.7*0.35, stored as 61.84499999999999, back into 61.845.
+fn decimal(number: f64) -> f64 {
+    format!("{number:.14e}").parse().unwrap_or(number)
+}
+
 fn round(number: f64, places: i32) -> FormulaResult {
+    let keeps_15_digits = number.abs() < 10_f64.powi(15 - places);
+    let number = if number.fract() != 0.0 && keeps_15_digits {
+        decimal(number)
+    } else {
+        number
+    };
     // Round the decimal significand so values such as 1.005 keep their
     // decimal tie instead of acquiring an error during binary scaling.
     let decimal = format!("{:e}", number.abs());

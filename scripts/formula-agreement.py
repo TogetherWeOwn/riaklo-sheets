@@ -320,7 +320,6 @@ BLANK = ("blank", "")
 # Cause: what the engine does, then what Calc does.
 CAUSES = {
     # Wrong by ordinary arithmetic.
-    "round after arithmetic": ("rounds a decimal tie down when the product is a hair below it", "rounds it up"),
     "equal amounts compare unequal": ("compares every binary digit", "ignores the last binary digits"),
     "leftover after subtraction": ("keeps a remainder around 1e-14", "returns 0"),
     # Product choices.
@@ -527,12 +526,8 @@ class Comparison:
         if name == "ROUND" and invalid and values[-1][0] == "number" and values[-1][1] % 1:
             return "ROUND to a fractional digit count"
         if name == "ROUND" and len(numbers) == 2:
-            number, digits = numbers
-            if both_numbers and math.isclose(ours[1], calc[1], rel_tol=1e-14):
-                return "Calc rounds the last digit" if ours[1] == number else None
-            if both_numbers and math.isclose(abs(ours[1] - calc[1]), 10 ** -digits, rel_tol=1e-6):
-                tie = (ours[1] + calc[1]) / 2
-                return "round after arithmetic" if math.isclose(number, tie, rel_tol=1e-14) else None
+            if both_numbers and ours[1] == numbers[0] and math.isclose(ours[1], calc[1], rel_tol=1e-14):
+                return "Calc rounds the last digit"
         if name == "CONCAT" and ours[0] == calc[0] == "text" and joined(values, ours[1]):
             digits = [("text", str(int(value == "TRUE"))) if kind == "boolean" else (kind, value) for kind, value in values]
             return ("boolean joined to text" if joined(digits, calc[1]) else
