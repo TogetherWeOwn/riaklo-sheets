@@ -10,7 +10,7 @@ Riaklo Sheets is the spreadsheet app of the Riaklo suite (sheets.riaklo.com). `w
 - **Dormant until cleared:** the deploy refuses to ship unless both launch flags are `true`, so while production is dormant every merge's deploy fails at this check. [`.github/scripts/deploy_sheets.py:184`] `os.environ.get("SHEETS_PRODUCTION_LIVE") != "true"`
 - **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
 - **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `node .github/scripts/check-migrations.cjs`
-- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-sheetspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:188`] `--site-key "sheetspr$PR_NUMBER"`
+- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-sheetspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:207`] `--site-key "sheetspr$PR_NUMBER"`
 
 ## What makes Riaklo Sheets special?
 
