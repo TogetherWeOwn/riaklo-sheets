@@ -6,9 +6,10 @@
 //! visit cells in row order. Numeric aggregates skip blanks, text and
 //! booleans, while COUNTA counts all occupied values, including errors.
 //!
-//! Amounts within one part in 10^15 of each other are equal, and subtracting one
-//! from the other gives 0. ROUND ignores a gap that small too. Two whole numbers
-//! are compared exactly.
+//! Arithmetic, SUM and AVERAGE give the decimal answer when every number has at
+//! most 14 digits, or is an amount in cents below 2^46, about 70 trillion. Other
+//! numbers, such as 1/3, use binary floating point. Comparisons and ROUND never
+//! ignore a gap, however small.
 //!
 //! IF evaluates the selected result only. Both branches still contribute
 //! dependencies, so a circular reference through either branch is a cycle.

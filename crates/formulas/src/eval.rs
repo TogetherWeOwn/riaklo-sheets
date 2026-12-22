@@ -70,18 +70,87 @@ fn number(value: &Value) -> Result<f64, FormulaError> {
     }
 }
 
-/// Whether two amounts differ only by binary rounding, as 68.18+81.67 and 149.85
-/// do. Two whole numbers are exact in a double, so any gap between them is real.
-fn close(left: f64, right: f64) -> bool {
-    (left.fract() != 0.0 || right.fract() != 0.0) && (left - right).abs() <= left.abs() * 1e-15
+/// A number as the decimal it is written as: `digits` times ten to the `exponent`.
+#[derive(Clone, Copy)]
+struct Decimal {
+    digits: i128,
+    exponent: i32,
+}
+
+impl Decimal {
+    const ZERO: Self = Self {
+        digits: 0,
+        exponent: 0,
+    };
+
+    /// None for a number that is not known to be a decimal. A rounded quotient such
+    /// as 1/3 takes 15 digits or more. So do cents on a large amount, and below 2^46
+    /// a double tells any two cents apart.
+    fn new(number: f64) -> Option<Self> {
+        let text = format!("{number:e}");
+        let (digits, exponent) = text.split_once('e')?;
+        let places = digits.split_once('.').map_or(0, |(_, places)| places.len());
+        let exponent = exponent.parse::<i32>().ok()? - places as i32;
+        let cents = exponent >= -2 && number.abs() < 2_f64.powi(46);
+        let limit = if cents { 16 } else { 14 };
+        (places < limit).then_some(Self {
+            digits: digits.replace('.', "").parse().ok()?,
+            exponent,
+        })
+    }
+
+    /// Both digits at the smaller exponent, unless they are too far apart.
+    fn aligned(self, other: Self) -> Option<(i128, i128, i32)> {
+        let exponent = self.exponent.min(other.exponent);
+        let digits = |decimal: Self| {
+            let shift = decimal.exponent.abs_diff(exponent);
+            10_i128.checked_pow(shift)?.checked_mul(decimal.digits)
+        };
+        Some((digits(self)?, digits(other)?, exponent))
+    }
+
+    fn plus(self, other: Self) -> Option<Self> {
+        let (left, right, exponent) = self.aligned(other)?;
+        Some(Self {
+            digits: left.checked_add(right)?,
+            exponent,
+        })
+    }
+
+    fn times(self, other: Self) -> Self {
+        Self {
+            digits: self.digits * other.digits,
+            exponent: self.exponent + other.exponent,
+        }
+    }
+
+    /// The quotient when it ends, as 0.57/3 does. One that does not end, such as
+    /// 1/3, stays binary, so that multiplying it back gives the same amount.
+    fn over(self, other: Self) -> Option<f64> {
+        let (left, right, _) = self.aligned(other)?;
+        let quotient = left as f64 / right as f64;
+        let (product, left, _) = Self::new(quotient)?.times(other).aligned(self)?;
+        (product == left).then_some(quotient)
+    }
+
+    fn number(self) -> Option<f64> {
+        format!("{}e{}", self.digits, self.exponent).parse().ok()
+    }
 }
 
 fn add(left: f64, right: f64) -> f64 {
-    if close(left, -right) {
-        0.0
-    } else {
-        left + right
-    }
+    let decimal = || Decimal::new(left)?.plus(Decimal::new(right)?)?.number();
+    decimal().unwrap_or(left + right)
+}
+
+fn multiply(left: f64, right: f64) -> f64 {
+    let decimal = || Decimal::new(left)?.times(Decimal::new(right)?).number();
+    decimal().unwrap_or(left * right)
+}
+
+fn divide(left: f64, right: f64) -> f64 {
+    let decimal = || Decimal::new(left)?.over(Decimal::new(right)?);
+    decimal().unwrap_or(left / right)
 }
 
 fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
@@ -90,27 +159,20 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
     match op {
         Add => finite(add(number(&left)?, number(&right)?)),
         Subtract => finite(add(number(&left)?, -number(&right)?)),
-        Multiply => finite(number(&left)? * number(&right)?),
+        Multiply => finite(multiply(number(&left)?, number(&right)?)),
         Divide => {
             let numerator = number(&left)?;
             let denominator = number(&right)?;
             if denominator == 0.0 {
                 return Err(FormulaError::DivZero);
             }
-            finite(numerator / denominator)
+            finite(divide(numerator, denominator))
         }
         Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
             let ordering = match (&left, &right) {
                 (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
                 (Value::Text(_), _) | (_, Value::Text(_)) => None,
-                _ => {
-                    let (left, right) = (number(&left)?, number(&right)?);
-                    if close(left, right) {
-                        Some(Ordering::Equal)
-                    } else {
-                        left.partial_cmp(&right)
-                    }
-                }
+                _ => number(&left)?.partial_cmp(&number(&right)?),
             };
             let result = match op {
                 Equal => ordering == Some(Ordering::Equal),
@@ -230,6 +292,7 @@ fn aggregate<'a>(
     let mut count = 0.0;
     let mut total = 0.0;
     let mut lost = 0.0;
+    let mut decimal = Some(Decimal::ZERO);
     visit_args(args, lookup, |value| {
         if let Value::Number(number) = value? {
             total = match function {
@@ -237,20 +300,16 @@ fn aggregate<'a>(
                 Function::Max if count > 0.0 => number.max(total),
                 Function::Min | Function::Max => number,
                 Function::Sum | Function::Average => {
-                    if close(total + lost, -number) {
-                        lost = 0.0;
-                        0.0
+                    decimal = decimal.and_then(|total| total.plus(Decimal::new(number)?));
+                    // Carry what each addition rounds away, so a total that is
+                    // not decimal does not drift.
+                    let sum: f64 = total + number;
+                    lost += if total.abs() >= number.abs() {
+                        total - sum + number
                     } else {
-                        // Carry what each addition rounds away, so a total of
-                        // decimal amounts does not drift.
-                        let sum: f64 = total + number;
-                        lost += if total.abs() >= number.abs() {
-                            total - sum + number
-                        } else {
-                            number - sum + total
-                        };
-                        sum
-                    }
+                        number - sum + total
+                    };
+                    sum
                 }
                 _ => total,
             };
@@ -258,24 +317,20 @@ fn aggregate<'a>(
         }
         Ok(())
     })?;
-    total += lost;
+    let sum = decimal.and_then(Decimal::number).unwrap_or(total + lost);
     match function {
         Function::Average if count == 0.0 => Err(FormulaError::DivZero),
-        Function::Average => finite(total / count),
+        Function::Average => {
+            let average = decimal.and_then(|total| total.over(Decimal::new(count)?));
+            finite(average.unwrap_or(sum / count))
+        }
         Function::Count => Ok(Value::Number(count)),
+        Function::Sum => finite(sum),
         _ => finite(total),
     }
 }
 
 fn round(number: f64, places: i32) -> FormulaResult {
-    // 176.7*0.35 is stored as 61.84499999999999. Read it as the 15-digit decimal
-    // it stands for, unless the digits to keep reach that far.
-    let decimal: f64 = format!("{number:.14e}").parse().unwrap_or(number);
-    let number = if number.abs() < 10_f64.powi(14 - places) && close(number, decimal) {
-        decimal
-    } else {
-        number
-    };
     // Round the decimal significand so values such as 1.005 keep their
     // decimal tie instead of acquiring an error during binary scaling.
     let decimal = format!("{:e}", number.abs());
