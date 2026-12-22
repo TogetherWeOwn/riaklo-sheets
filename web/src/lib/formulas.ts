@@ -8,6 +8,7 @@ interface FormulasWasm {
   text(length: number): number;
   set(length: number): void;
   calculate(firstRow: number, lastRow: number): number;
+  calculate_export(): number;
 }
 
 interface Calculated {
@@ -15,7 +16,11 @@ interface Calculated {
   hasErrors: boolean;
 }
 
-export type Calculator = (sheet: Sheet, firstRow?: number, lastRow?: number) => Calculated;
+export interface Calculator {
+  calculate(sheet: Sheet, firstRow?: number, lastRow?: number): Calculated;
+  // Null when the results alone are too large for a CSV export.
+  calculateExport(sheet: Sheet): Calculated | null;
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -39,7 +44,7 @@ export function calculator(wasm: WebAssembly.Module): Calculator {
     else loaded.delete(key);
   }
 
-  return (sheet, firstRow = 1, lastRow = sheet.rows) => {
+  function load(sheet: Sheet) {
     if (sheet.rows !== rows || sheet.columns !== columns) {
       ({ rows, columns } = sheet);
       engine.start(rows, columns);
@@ -50,8 +55,23 @@ export function calculator(wasm: WebAssembly.Module): Calculator {
     if (loaded.size > cells.length) {
       for (const key of loaded.keys()) if (!Object.hasOwn(sheet.cells, key)) edit(key, '');
     }
-    const { results, hasErrors } = JSON.parse(decoder.decode(text(engine.calculate(firstRow, lastRow))));
+  }
+
+  function calculated(length: number): Calculated {
+    const { results, hasErrors } = JSON.parse(decoder.decode(text(length)));
     return { results: new Map(results), hasErrors };
+  }
+
+  return {
+    calculate(sheet, firstRow = 1, lastRow = sheet.rows) {
+      load(sheet);
+      return calculated(engine.calculate(firstRow, lastRow));
+    },
+    calculateExport(sheet) {
+      load(sheet);
+      const length = engine.calculate_export();
+      return length ? calculated(length) : null;
+    }
   };
 }
 

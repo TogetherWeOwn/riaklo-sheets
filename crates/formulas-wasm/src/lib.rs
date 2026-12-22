@@ -1,9 +1,11 @@
 //! Text crosses in one UTF-8 buffer. [text] makes room for the caller to write
-//! an edit, and [calculate] leaves the results there.
+//! an edit, and [calculate] and [calculate_export] leave the results there.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
+use sheet_formulas::csv::MAX_EXPORT_JSON;
 use sheet_formulas::{Sheet, Value};
 
 struct Grid {
@@ -19,6 +21,36 @@ impl Grid {
             formulas: HashSet::new(),
             text: Vec::new(),
         }
+    }
+
+    /// Returns `None` once the quoted results are longer than `max_json`.
+    fn write_results(&mut self, rows: RangeInclusive<u32>, max_json: usize) -> Option<usize> {
+        let mut json = String::from("{\"results\":[");
+        let mut json_left = max_json;
+        let mut separator = "[";
+        let mut has_errors = false;
+        for address in &self.formulas {
+            let Ok(value) = self.sheet.value(address) else {
+                continue;
+            };
+            let error = matches!(value, Value::Error(_));
+            has_errors |= error;
+            let row = address.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            if !matches!(row.parse(), Ok(row) if rows.contains(&row)) {
+                continue;
+            }
+            json.push_str(separator);
+            separator = ",[";
+            push_quoted(&mut json, address);
+            json.push_str(if error { ",{\"error\":" } else { "," });
+            let start = json.len();
+            push_quoted(&mut json, &value.to_string());
+            json_left = json_left.checked_sub(json.len() - start)?;
+            json.push_str(if error { "}]" } else { "]" });
+        }
+        json.push_str(&format!("],\"hasErrors\":{has_errors}}}"));
+        self.text = json.into_bytes();
+        Some(self.text.len())
     }
 }
 
@@ -67,42 +99,33 @@ pub extern "C" fn set(length: usize) {
 pub extern "C" fn calculate(first_row: u32, last_row: u32) -> usize {
     GRID.with_borrow_mut(|grid| {
         grid.sheet.recalculate();
-        let mut json = String::from("{\"results\":[");
-        let mut separator = "[";
-        let mut has_errors = false;
-        for address in &grid.formulas {
-            let Ok(value) = grid.sheet.value(address) else {
-                continue;
-            };
-            has_errors |= matches!(value, Value::Error(_));
-            let row = address.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-            if !matches!(row.parse(), Ok(row) if (first_row..=last_row).contains(&row)) {
-                continue;
-            }
-            json.push_str(separator);
-            separator = ",[";
-            push_quoted(&mut json, address);
-            json.push(',');
-            if let Value::Error(error) = value {
-                json.push_str("{\"error\":");
-                push_quoted(&mut json, &error.to_string());
-                json.push('}');
-            } else {
-                push_quoted(&mut json, &value.to_string());
-            }
-            json.push(']');
-        }
-        json.push_str(&format!("],\"hasErrors\":{has_errors}}}"));
-        grid.text = json.into_bytes();
-        grid.text.len()
+        grid.write_results(first_row..=last_row, usize::MAX)
+            .expect("unlimited results")
     })
 }
 
+/// Calculate every row, as [calculate] does. Return 0 when the results alone
+/// need more JSON than a CSV export accepts, and stop before holding more.
+#[no_mangle]
+pub extern "C" fn calculate_export() -> usize {
+    GRID.with_borrow_mut(|grid| {
+        grid.sheet.recalculate_within(MAX_EXPORT_JSON)?;
+        grid.write_results(1..=u32::MAX, MAX_EXPORT_JSON)
+    })
+    .unwrap_or(0)
+}
+
+/// Append a JSON string, escaped as `JSON.stringify` does.
 fn push_quoted(json: &mut String, text: &str) {
     json.push('"');
     for c in text.chars() {
         match c {
             '"' | '\\' => json.extend(['\\', c]),
+            '\n' => json.push_str("\\n"),
+            '\r' => json.push_str("\\r"),
+            '\t' => json.push_str("\\t"),
+            '\u{8}' => json.push_str("\\b"),
+            '\u{c}' => json.push_str("\\f"),
             '\0'..='\x1f' => json.push_str(&format!("\\u{:04x}", u32::from(c))),
             _ => json.push(c),
         }

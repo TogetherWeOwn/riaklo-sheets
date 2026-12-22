@@ -51,8 +51,8 @@
   const visibleRows = $derived(Math.min(rowsPerPage, sheet.rows - firstRow));
   const body = $derived(JSON.stringify(sheet));
   const oversized = $derived(new TextEncoder().encode(body).length > maxSheetBytes);
-  const calculate = calculator(wasm);
-  const calculated = $derived(calculate(sheet, firstRow + 1, firstRow + visibleRows));
+  const formulas = calculator(wasm);
+  const calculated = $derived(formulas.calculate(sheet, firstRow + 1, firstRow + visibleRows));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
@@ -226,8 +226,13 @@
     csvError = undefined;
     gridStatus = 'Preparing CSV…';
     try {
-      const { convert, download, exportRows } = await import('./csv');
-      const response = await convert('/export' + sheetQuery, JSON.stringify(exportRows(sheet, calculate)), requestId);
+      const { convert, csvTooLarge, download, exportRows } = await import('./csv');
+      const rows = exportRows(sheet, formulas);
+      if (!rows) {
+        csvError = { message: csvTooLarge, requestId };
+        return;
+      }
+      const response = await convert('/export' + sheetQuery, JSON.stringify(rows), requestId);
       if (response instanceof Response) {
         download(await response.blob(), 'sheet.csv');
         gridStatus = 'CSV download started.';

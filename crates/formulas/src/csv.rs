@@ -4,6 +4,10 @@ use std::fmt;
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_ROWS: usize = 10_000;
 pub const MAX_COLUMNS: usize = 26;
+/// The most JSON that an export accepts for its rows. JSON can escape a byte
+/// as six bytes. Allow room for the array delimiters and empty fields of a
+/// full grid.
+pub const MAX_EXPORT_JSON: usize = 6 * MAX_BYTES + 4 * MAX_ROWS * MAX_COLUMNS;
 const MAX_CELL_LENGTH: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

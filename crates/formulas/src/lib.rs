@@ -259,7 +259,15 @@ impl Sheet {
     /// Recalculate the edited cells and their transitive dependents. Returns
     /// the number of cells processed, including blanks and cells in cycles.
     pub fn recalculate(&mut self) -> usize {
-        let mut dirty = std::mem::take(&mut self.edited);
+        self.recalculate_within(usize::MAX)
+            .expect("unlimited result text")
+    }
+
+    /// Recalculate, but stop once the new formula results hold more than
+    /// `max_text` bytes of text. Returns `None` then, and the edits stay queued.
+    pub fn recalculate_within(&mut self, max_text: usize) -> Option<usize> {
+        let mut text_left = max_text;
+        let mut dirty = self.edited.clone();
         let mut queue: Vec<_> = dirty.iter().copied().collect();
         let mut pending = HashMap::new();
         let mut next = 0;
@@ -276,7 +284,7 @@ impl Sheet {
         let recalculated = queue.len();
         let mut ready = queue;
         ready.retain(|cell| !pending.contains_key(cell));
-        self.evaluate_ready(&mut ready, &mut pending);
+        self.evaluate_ready(&mut ready, &mut pending, &mut text_left)?;
 
         if !pending.is_empty() {
             // Set the cycle members first so downstream formulas can still
@@ -289,10 +297,11 @@ impl Sheet {
             for cell in cycles {
                 self.release_followers(cell, &mut ready, &mut pending);
             }
-            self.evaluate_ready(&mut ready, &mut pending);
+            self.evaluate_ready(&mut ready, &mut pending, &mut text_left)?;
             debug_assert!(pending.is_empty());
         }
-        recalculated
+        self.edited.clear();
+        Some(recalculated)
     }
 
     fn address(&self, address: &str) -> Result<Cell, FormulaError> {
@@ -319,10 +328,18 @@ impl Sheet {
             .map(|dependent| dependent.formula)
     }
 
-    fn evaluate_ready(&mut self, ready: &mut Vec<Cell>, pending: &mut HashMap<Cell, usize>) {
+    fn evaluate_ready(
+        &mut self,
+        ready: &mut Vec<Cell>,
+        pending: &mut HashMap<Cell, usize>,
+        text_left: &mut usize,
+    ) -> Option<()> {
         while let Some(cell) = ready.pop() {
             if let Some(formula) = self.formulas.get(&cell) {
                 let value = eval::evaluate(&formula.expression, &|cell| self.values.get(&cell));
+                if let Value::Text(text) = &value {
+                    *text_left = text_left.checked_sub(text.len())?;
+                }
                 self.values.insert(cell, value);
             } else if let Some(value) = self.literals.get(&cell) {
                 self.values.insert(cell, value.clone());
@@ -331,6 +348,7 @@ impl Sheet {
             }
             self.release_followers(cell, ready, pending);
         }
+        Some(())
     }
 
     fn release_followers(
