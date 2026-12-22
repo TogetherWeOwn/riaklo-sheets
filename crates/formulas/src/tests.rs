@@ -171,6 +171,15 @@ fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
         ("=1.1/3*3", "1.1"),
         ("=AVERAGE(909.2916213535203)", "909.2916213535203"),
         ("=1000000000000000/3*3", "1000000000000000"),
+        ("=1-1/3=2/3", "TRUE"),
+        ("=SUM(1/3,1/7,1/11,-1/7,-1/11,-1/3)", "0"),
+        ("=SUM(0.03285714285714286,-0.23/7)=0", "FALSE"),
+        ("=99999999999999.99/7*7=99999999999999.99", "TRUE"),
+        ("=1/-3*-3", "1"),
+        ("=ROUND(8746576452.32*1.047672,2)", "9163543244.95"),
+        ("=9007199254740993+1/3e12", "9007199254740994"),
+        ("=1e300/50=2e298", "TRUE"),
+        ("=SUM(1e300,1,-1e300)", "1"),
     ] {
         let sheet = sheet(1, 1, &[("A1", formula)]);
         assert_eq!(
@@ -178,6 +187,49 @@ fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
             expected,
             "{formula}"
         );
+    }
+}
+
+#[test]
+fn equal_parts_in_separate_cells_add_back_to_the_amount() {
+    for (amount, parts, half_in_cents) in [
+        ("0.23", 7, "0.12"),
+        ("-0.23", 7, "-0.12"),
+        ("0.07", 3, "0.04"),
+        ("8.05", 6, "4.03"),
+        ("515.79", 11, "257.9"),
+        ("1149457596488.35", 13, "574728798244.18"),
+        ("9007199254740.93", 49, "4503599627370.47"),
+        ("909.2916213535203", 7, "454.65"),
+        ("0.2299999999999999", 7, "0.11"),
+    ] {
+        let mut sheet = Sheet::new(parts, 3);
+        sheet.set("C1", amount).unwrap();
+        for row in 1..=parts {
+            let whole = if row % 2 == 0 { "C1" } else { amount };
+            sheet
+                .set(&format!("A{row}"), &format!("={whole}/{parts}"))
+                .unwrap();
+        }
+        let sum = format!("SUM(A1:A{parts})");
+        for (address, formula, expected) in [
+            ("B1", format!("={sum}"), amount),
+            ("B2", format!("={sum}=C1"), "TRUE"),
+            ("B3", format!("=IF(B1={amount},\"paid\",\"short\")"), "paid"),
+            ("B1", format!("=ROUND({sum}/2,2)"), half_in_cents),
+            ("B2", format!("=A2*{parts}={amount}"), "TRUE"),
+            ("B3", format!("=AVERAGE(A1:A{parts})=A1"), "TRUE"),
+            ("B1", format!("=SUM(-{amount},A1:A{parts})"), "0"),
+            ("B2", format!("=SUM(A2:A{parts})+A1-{amount}"), "0"),
+        ] {
+            sheet.set(address, &formula).unwrap();
+            sheet.recalculate();
+            let shown = sheet.value(address).unwrap().to_string();
+            assert_eq!(
+                shown, expected,
+                "{formula}, A1:A{parts} is {amount}/{parts}"
+            );
+        }
     }
 }
 
@@ -218,6 +270,7 @@ fn reports_and_propagates_typed_errors() {
             ("B8", "=COUNTA(A1:A8)"),
             ("C1", "=IF(TRUE, 7, MISSING(1))"),
             ("C2", "=SUM(1e308, 1e308)"),
+            ("C3", "=IF(TRUE, 7, 1e)"),
         ],
     );
     assert_values(
@@ -241,6 +294,7 @@ fn reports_and_propagates_typed_errors() {
             ("B8", Number(8.0)),
             ("C1", Number(7.0)),
             ("C2", Error(BadValue)),
+            ("C3", Error(BadValue)),
         ],
     );
     assert_eq!(sheet.value("A01"), Err(Ref));
