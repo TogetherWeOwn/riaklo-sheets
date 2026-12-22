@@ -20,7 +20,7 @@ pub(crate) fn literal(input: &str) -> Value {
     if trimmed.eq_ignore_ascii_case("FALSE") {
         return Value::Boolean(false);
     }
-    Value::Text(input.to_owned())
+    Value::Text(input.into())
 }
 
 pub(crate) fn evaluate<'a>(expr: &Expr, lookup: &impl Fn(Cell) -> Option<&'a Value>) -> Value {
@@ -164,7 +164,7 @@ fn call<'a>(
             visit_args(args, lookup, |value| {
                 let part = match value? {
                     Value::Text(text) => text,
-                    other => other.to_string(),
+                    other => other.to_string().into(),
                 };
                 if part.len() > MAX_CONCAT_BYTES - text.len() {
                     return Err(FormulaError::Value);
@@ -172,7 +172,7 @@ fn call<'a>(
                 text.push_str(&part);
                 Ok(())
             })?;
-            Ok(Value::Text(text))
+            Ok(Value::Text(text.into()))
         }
         (Sum | Average | Min | Max | Count, _) => aggregate(function, args, lookup),
         _ => Err(FormulaError::Value),

@@ -89,12 +89,9 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
         &sheet,
         &[
             ("B1", Number(1.24)),
-            ("B2", Text("Café says \"hi\" 1.24TRUE".to_owned())),
+            ("B2", Text("Café says \"hi\" 1.24TRUE".into())),
             ("B3", Number(5.0)),
-            (
-                "B4",
-                Text("-1.2351.24CaféCafé says \"hi\" 1.24TRUE".to_owned()),
-            ),
+            ("B4", Text("-1.2351.24CaféCafé says \"hi\" 1.24TRUE".into())),
             ("B5", Number(-140.0)),
             ("B6", Boolean(false)),
             ("B7", Boolean(false)),
@@ -291,7 +288,7 @@ fn bounds_formula_expansion_and_concatenation() {
             ("B1", Value::Number(0.0)),
             ("B2", error.clone()),
             ("B3", error.clone()),
-            ("C1", Value::Text("é".repeat(8192))),
+            ("C1", Value::Text("é".repeat(8192).into())),
             ("C2", error.clone()),
             ("C3", error),
         ],

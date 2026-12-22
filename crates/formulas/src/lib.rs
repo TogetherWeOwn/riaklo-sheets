@@ -17,6 +17,7 @@ mod parse;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 use std::str::FromStr;
 
 use parse::Expr;
@@ -49,7 +50,7 @@ pub enum Value {
     Blank,
     Number(f64),
     Boolean(bool),
-    Text(String),
+    Text(Rc<str>),
     Error(FormulaError),
 }
 
@@ -97,6 +98,26 @@ impl FromStr for Cell {
     }
 }
 
+const RANGE_BLOCK_ROWS: u32 = 64;
+
+/// Consecutive cells of one column.
+#[derive(Eq, Hash, PartialEq)]
+struct Block {
+    rows: u32,
+    index: u32,
+    column: u32,
+}
+
+impl Block {
+    fn holding(cell: Cell, rows: u32) -> Self {
+        Self {
+            rows,
+            index: cell.row / rows,
+            column: cell.column,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Range {
     first: Cell,
@@ -104,17 +125,60 @@ struct Range {
 }
 
 impl Range {
+    fn new(one: Cell, other: Cell) -> Self {
+        Self {
+            first: Cell {
+                row: one.row.min(other.row),
+                column: one.column.min(other.column),
+            },
+            last: Cell {
+                row: one.row.max(other.row),
+                column: one.column.max(other.column),
+            },
+        }
+    }
+
     fn cells(self) -> impl Iterator<Item = Cell> {
-        let rows = self.first.row.min(self.last.row)..=self.first.row.max(self.last.row);
-        let columns =
-            self.first.column.min(self.last.column)..=self.first.column.max(self.last.column);
-        rows.flat_map(move |row| columns.clone().map(move |column| Cell { row, column }))
+        (self.first.row..=self.last.row).flat_map(move |row| {
+            (self.first.column..=self.last.column).map(move |column| Cell { row, column })
+        })
+    }
+
+    fn blocks(self) -> impl Iterator<Item = Block> {
+        let rows = if self.first == self.last {
+            1
+        } else {
+            RANGE_BLOCK_ROWS
+        };
+        (self.first.row / rows..=self.last.row / rows).flat_map(move |index| {
+            (self.first.column..=self.last.column).map(move |column| Block {
+                rows,
+                index,
+                column,
+            })
+        })
+    }
+
+    fn contains(self, cell: Cell) -> bool {
+        (self.first.row..=self.last.row).contains(&cell.row)
+            && (self.first.column..=self.last.column).contains(&cell.column)
+    }
+
+    fn len(self) -> u64 {
+        let rows = u64::from(self.last.row - self.first.row) + 1;
+        let columns = u64::from(self.last.column - self.first.column) + 1;
+        rows.saturating_mul(columns)
     }
 }
 
 struct Formula {
     expression: Expr,
-    dependencies: Vec<Cell>,
+    dependencies: Vec<Range>,
+}
+
+struct Dependent {
+    range: Range,
+    formula: Cell,
 }
 
 /// A sheet of fixed dimensions with one-based, case-insensitive A1 addresses.
@@ -124,7 +188,7 @@ pub struct Sheet {
     formulas: HashMap<Cell, Formula>,
     literals: HashMap<Cell, Value>,
     values: HashMap<Cell, Value>,
-    dependents: HashMap<Cell, HashSet<Cell>>,
+    dependents_by_block: HashMap<Block, Vec<Dependent>>,
     edited: HashSet<Cell>,
 }
 
@@ -136,7 +200,7 @@ impl Sheet {
             formulas: HashMap::new(),
             literals: HashMap::new(),
             values: HashMap::new(),
-            dependents: HashMap::new(),
+            dependents_by_block: HashMap::new(),
             edited: HashSet::new(),
         }
     }
@@ -147,11 +211,11 @@ impl Sheet {
     pub fn set(&mut self, address: &str, input: &str) -> Result<(), FormulaError> {
         let cell = self.address(address)?;
         if let Some(previous) = self.formulas.remove(&cell) {
-            for dependency in previous.dependencies {
-                if let Some(followers) = self.dependents.get_mut(&dependency) {
-                    followers.remove(&cell);
-                    if followers.is_empty() {
-                        self.dependents.remove(&dependency);
+            for block in previous.dependencies.into_iter().flat_map(Range::blocks) {
+                if let Some(dependents) = self.dependents_by_block.get_mut(&block) {
+                    dependents.retain(|dependent| dependent.formula != cell);
+                    if dependents.is_empty() {
+                        self.dependents_by_block.remove(&block);
                     }
                 }
             }
@@ -160,8 +224,16 @@ impl Sheet {
         if let Some(source) = input.strip_prefix('=') {
             match parse::formula(source, |reference| self.address(reference)) {
                 Ok(formula) => {
-                    for &dependency in &formula.dependencies {
-                        self.dependents.entry(dependency).or_default().insert(cell);
+                    for &range in &formula.dependencies {
+                        for block in range.blocks() {
+                            self.dependents_by_block
+                                .entry(block)
+                                .or_default()
+                                .push(Dependent {
+                                    range,
+                                    formula: cell,
+                                });
+                        }
                     }
                     self.formulas.insert(cell, formula);
                 }
@@ -189,9 +261,11 @@ impl Sheet {
     pub fn recalculate(&mut self) -> usize {
         let mut dirty = std::mem::take(&mut self.edited);
         let mut queue: Vec<_> = dirty.iter().copied().collect();
+        let mut pending = HashMap::new();
         let mut next = 0;
         while let Some(&cell) = queue.get(next) {
-            for &follower in self.dependents.get(&cell).into_iter().flatten() {
+            for follower in self.followers_by_range(cell) {
+                *pending.entry(follower).or_insert(0) += 1;
                 if dirty.insert(follower) {
                     queue.push(follower);
                 }
@@ -199,20 +273,9 @@ impl Sheet {
             next += 1;
         }
 
-        let mut pending = HashMap::with_capacity(dirty.len());
-        let mut ready = Vec::new();
-        for &cell in &dirty {
-            let count = self
-                .dependencies(cell)
-                .iter()
-                .filter(|dependency| dirty.contains(dependency))
-                .count();
-            if count == 0 {
-                ready.push(cell);
-            } else {
-                pending.insert(cell, count);
-            }
-        }
+        let recalculated = queue.len();
+        let mut ready = queue;
+        ready.retain(|cell| !pending.contains_key(cell));
         self.evaluate_ready(&mut ready, &mut pending);
 
         if !pending.is_empty() {
@@ -229,7 +292,7 @@ impl Sheet {
             self.evaluate_ready(&mut ready, &mut pending);
             debug_assert!(pending.is_empty());
         }
-        dirty.len()
+        recalculated
     }
 
     fn address(&self, address: &str) -> Result<Cell, FormulaError> {
@@ -240,10 +303,20 @@ impl Sheet {
         Ok(cell)
     }
 
-    fn dependencies(&self, cell: Cell) -> &[Cell] {
+    fn dependencies(&self, cell: Cell) -> impl Iterator<Item = Cell> + '_ {
         self.formulas
             .get(&cell)
-            .map_or(&[], |formula| &formula.dependencies)
+            .into_iter()
+            .flat_map(|formula| formula.dependencies.iter().flat_map(|range| range.cells()))
+    }
+
+    fn followers_by_range(&self, cell: Cell) -> impl Iterator<Item = Cell> + '_ {
+        [1, RANGE_BLOCK_ROWS]
+            .into_iter()
+            .filter_map(move |rows| self.dependents_by_block.get(&Block::holding(cell, rows)))
+            .flatten()
+            .filter(move |dependent| dependent.range.contains(cell))
+            .map(|dependent| dependent.formula)
     }
 
     fn evaluate_ready(&mut self, ready: &mut Vec<Cell>, pending: &mut HashMap<Cell, usize>) {
@@ -266,12 +339,12 @@ impl Sheet {
         ready: &mut Vec<Cell>,
         pending: &mut HashMap<Cell, usize>,
     ) {
-        for follower in self.dependents.get(&cell).into_iter().flatten() {
-            if let Some(remaining) = pending.get_mut(follower) {
+        for follower in self.followers_by_range(cell) {
+            if let Some(remaining) = pending.get_mut(&follower) {
                 *remaining -= 1;
                 if *remaining == 0 {
-                    pending.remove(follower);
-                    ready.push(*follower);
+                    pending.remove(&follower);
+                    ready.push(follower);
                 }
             }
         }
@@ -287,11 +360,11 @@ impl Sheet {
             if !seen.insert(root) {
                 continue;
             }
-            stack.push((root, self.dependencies(root).iter()));
+            stack.push((root, self.dependencies(root)));
             while let Some((cell, dependencies)) = stack.last_mut() {
-                if let Some(&dependency) = dependencies.next() {
+                if let Some(dependency) = dependencies.next() {
                     if pending.contains_key(&dependency) && seen.insert(dependency) {
-                        stack.push((dependency, self.dependencies(dependency).iter()));
+                        stack.push((dependency, self.dependencies(dependency)));
                     }
                 } else {
                     finished.push(*cell);
@@ -310,13 +383,13 @@ impl Sheet {
             stack.push(root);
             while let Some(cell) = stack.pop() {
                 component.push(cell);
-                for follower in self.dependents.get(&cell).into_iter().flatten() {
-                    if seen.remove(follower) {
-                        stack.push(*follower);
+                for follower in self.followers_by_range(cell) {
+                    if seen.remove(&follower) {
+                        stack.push(follower);
                     }
                 }
             }
-            if component.len() > 1 || self.dependencies(root).contains(&root) {
+            if component.len() > 1 || self.followers_by_range(root).any(|cell| cell == root) {
                 cycles.append(&mut component);
             }
             component.clear();
