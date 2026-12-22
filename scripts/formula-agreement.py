@@ -419,13 +419,11 @@ def joined(values, text):
 
 def parts(number):
     """The digits, power of ten and divisor of an exact number, (23, -2, 7) for 0.23/7."""
-    divisor, powers = number.denominator, []
-    for prime in (2, 5):
-        powers.append(0)
-        while divisor % prime == 0:
-            divisor, powers[-1] = divisor // prime, powers[-1] + 1
-    exponent = -max(powers)
-    digits = int(number * divisor * 10 ** -exponent)
+    digits, exponent, divisor = number.numerator, 0, number.denominator
+    # A divisor stays when the digits of the plain decimal do not fit.
+    for prime, other in ((10, 1), (2, 5), (5, 2)):
+        while divisor % prime == 0 and fits(digits * other):
+            digits, exponent, divisor = digits * other, exponent - 1, divisor // prime
     while digits and digits % 10 == 0:
         digits, exponent = digits // 10, exponent + 1
     return digits, exponent, divisor
@@ -605,13 +603,14 @@ class Comparison:
             if name == "/":
                 right, below = below, right
             exact = calculate(*numbers)
-            kept = total_fits(numbers, 1) if name in "+-" else fits(left * right, above * below)
+            terms = [numbers[0], -numbers[1] if name == "-" else numbers[1]]
+            kept = total_fits(terms, 1) if name in "+-" else fits(left * right, above * below)
             return exact, kept and double_fits(exact), lambda: calculate(*doubles)
         if name == "ROUND" and not doubles[1] % 1 and abs(doubles[1]) <= 308:
             places = int(doubles[1])
-            digits, exponent, _ = parts(numbers[0])
-            few = fits(digits * 10 ** max(places + exponent, 0))
-            return rounded(numbers[0], places) if few else numbers[0], True, None
+            answer = rounded(numbers[0], places)
+            # The engine keeps the answer as a count of its last decimal place, or does not round.
+            return answer if fits(answer * Fraction(10) ** places) else numbers[0], True, None
         if name in ("negate", "plus", "ABS"):
             return {"negate": operator.neg, "plus": operator.pos, "ABS": abs}[name](numbers[0]), True, None
         return None
