@@ -197,22 +197,35 @@ impl Exact {
 
     fn rounded(self, places: i32) -> Self {
         let shift = self.exponent + places;
-        let scale = 10_u128.checked_pow(shift.unsigned_abs());
-        let scaled = |number: i128| number.unsigned_abs().checked_mul(scale?);
-        let (digits, divisor) = if shift < 0 {
+        let mut divisor = self.divisor.unsigned_abs();
+        if shift < 0 {
+            let scale = 10_u128.checked_pow(shift.unsigned_abs());
             // A divisor that does not fit is more than twice the digits.
-            let Some(divisor) = scaled(self.divisor) else {
+            let Some(scaled) = scale.and_then(|scale| divisor.checked_mul(scale)) else {
                 return Self::ZERO;
             };
-            (self.digits.unsigned_abs(), divisor)
-        } else {
-            let Some(digits) = scaled(self.digits) else {
+            divisor = scaled;
+        }
+        let digits = self.digits.unsigned_abs();
+        let (mut whole, mut rest) = (digits / divisor, digits % divisor);
+        // Long division, because the digits times the power of ten can be too large.
+        for _ in 0..shift {
+            let tens = whole.checked_mul(10);
+            let Some(tens) = tens.filter(|&tens| tens <= i128::MAX.unsigned_abs()) else {
                 return self;
             };
-            (digits, self.divisor.unsigned_abs())
-        };
-        let rest = digits % divisor;
-        let rounded = digits / divisor + u128::from(rest >= divisor - rest);
+            whole = tens;
+            let tenth = rest;
+            rest = 0;
+            for _ in 0..10 {
+                rest += tenth;
+                if rest >= divisor {
+                    rest -= divisor;
+                    whole += 1;
+                }
+            }
+        }
+        let rounded = whole + u128::from(rest >= divisor - rest);
         i128::try_from(rounded).map_or(self, |digits| Self {
             digits: digits * self.digits.signum(),
             exponent: -places,
