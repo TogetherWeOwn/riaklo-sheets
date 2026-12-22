@@ -11,7 +11,7 @@ pub(crate) fn literal(input: &str) -> Value {
     let trimmed = input.trim();
     if let Ok(number) = trimmed.parse::<f64>() {
         if number.is_finite() {
-            return Value::Number(number);
+            return Value::Number(without_negative_zero(number));
         }
     }
     if trimmed.eq_ignore_ascii_case("TRUE") {
@@ -51,10 +51,14 @@ fn checked(value: Value) -> FormulaResult {
 
 fn finite(number: f64) -> FormulaResult {
     if number.is_finite() {
-        Ok(Value::Number(number))
+        Ok(Value::Number(without_negative_zero(number)))
     } else {
         Err(FormulaError::Value)
     }
+}
+
+fn without_negative_zero(number: f64) -> f64 {
+    number + 0.0
 }
 
 fn number(value: &Value) -> Result<f64, FormulaError> {
@@ -234,7 +238,7 @@ fn round(number: f64, places: i32) -> FormulaResult {
     let exponent: i32 = exponent.parse().expect("scientific exponent");
     let drop = digits.len() as i32 - 1 - exponent - places;
     if drop <= 0 {
-        return finite(if number == 0.0 { 0.0 } else { number });
+        return finite(number);
     }
     if drop > digits.len() as i32 {
         return finite(0.0);

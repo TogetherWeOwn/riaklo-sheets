@@ -320,7 +320,6 @@ BLANK = ("blank", "")
 # Cause: what the engine does, then what Calc does.
 CAUSES = {
     # Wrong by ordinary arithmetic.
-    "negative zero": ("shows -0", "shows 0"),
     "sum rounding": ("loses the last digits of a total", "carries the rounding error along"),
     "round after arithmetic": ("rounds a decimal tie down when the product is a hair below it", "rounds it up"),
     "equal amounts compare unequal": ("compares every binary digit", "ignores the last binary digits"),
@@ -440,7 +439,6 @@ class Comparison:
         if isinstance(node, str):
             cause = ("typed apostrophe" if node[0] == "'" else
                      "Calc number range" if node in ("1e400", "5e-324") else
-                     "negative zero" if node == "-0" else
                      "typed number format" if ours == ("text", node) and calc[0] == "number" else None)
             return cause, f"{node}: {ours[1]!r}, {calc[1]!r}"
         operands = [node] if node[0] in ("ref", "range") else children(node)
@@ -490,8 +488,6 @@ class Comparison:
         invalid = ours == ("error", "#VALUE!")
         both_numbers = ours[0] == calc[0] == "number"
         size = sum(map(abs, numbers))
-        if repr(ours[1]) == "-0.0":
-            return "negative zero"
         if ours[0] == "number" and calc == ("boolean", {0: "FALSE", 1: "TRUE"}.get(ours[1])):
             return "number shown as a boolean"
         if invalid and calc == ("error", 503):
