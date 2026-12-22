@@ -225,10 +225,13 @@ impl Exact {
         if self.digits == 0 {
             return Some(Self::ZERO);
         }
-        let size = self.digits.checked_abs()?;
-        let mut reduced = self;
+        // i128::MIN has no opposite, so the digits grow without their sign.
+        let mut reduced = Self {
+            digits: self.digits.checked_abs()?,
+            ..self
+        };
         if self.divisor > 1 {
-            let shared = common_factor(self.divisor, size);
+            let shared = common_factor(self.divisor, reduced.digits);
             reduced.digits /= shared;
             reduced.divisor /= shared;
             for (prime, other) in [(2, 5), (5, 2)] {
@@ -246,6 +249,7 @@ impl Exact {
             reduced.digits /= 10;
             reduced.exponent += 1;
         }
+        reduced.digits *= self.digits.signum();
         Some(reduced)
     }
 
