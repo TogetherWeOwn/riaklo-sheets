@@ -180,6 +180,15 @@ fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
         ("=9007199254740993+1/3e12", "9007199254740994"),
         ("=1e300/50=2e298", "TRUE"),
         ("=SUM(1e300,1,-1e300)", "1"),
+        (
+            "=-(-85070591730234615865843651857942052864/5)+1",
+            "17014118346046924000000000000000000000",
+        ),
+        (
+            "=ABS(-85070591730234615865843651857942052864/5)+1",
+            "17014118346046924000000000000000000000",
+        ),
+        ("=1/(-85070591730234615865843651857942052864/5)<0", "TRUE"),
     ] {
         let sheet = sheet(1, 1, &[("A1", formula)]);
         assert_eq!(
@@ -231,6 +240,19 @@ fn equal_parts_in_separate_cells_add_back_to_the_amount() {
             );
         }
     }
+}
+
+#[test]
+fn a_negative_number_divided_until_its_digits_run_out_negates_to_a_positive_one() {
+    let mut sheet = sheet(128, 2, &[("A1", "-1"), ("B1", "=-A128")]);
+    for row in 2..=128 {
+        sheet
+            .set(&format!("A{row}"), &format!("=A{}/5", row - 1))
+            .unwrap();
+    }
+    sheet.set("B2", "=IF(B1+1e-127>0,1,0)").unwrap();
+    sheet.recalculate();
+    assert_values(&sheet, &[("B2", Value::Number(1.0))]);
 }
 
 #[test]
