@@ -394,7 +394,10 @@ def total(name, numbers):
         return float(len(numbers))
     if name in ("MIN", "MAX"):
         return {"MIN": min, "MAX": max}[name](numbers, default=0.0)
-    return math.fsum(numbers) / (len(numbers) if name == "AVERAGE" else 1)
+    try:
+        return math.fsum(numbers) / (len(numbers) if name == "AVERAGE" else 1)
+    except OverflowError:
+        return math.inf
 
 
 class Comparison:
@@ -428,7 +431,7 @@ class Comparison:
         addresses = range_cells(node[1]) if kind == "range" else [node[1] if kind == "ref" else self.sheet.traces[id(node)]]
         return [self.ours.get(address, BLANK) for address in addresses]
 
-    def explain(self, address):
+    def explain(self, address, seen=()):
         """The cause of a difference, and the operation where it starts."""
         node, ours, calc = self.sheet.cells[address], self.ours[address], self.calc[address]
         if isinstance(node, str):
@@ -470,8 +473,10 @@ class Comparison:
             inputs = (range_cells(operand[1]) if operand[0] == "range" else [operand[1]] if operand[0] == "ref"
                       else [] if operand[0] in LEAVES else [self.sheet.traces[id(operand)]])
             for source in inputs:
+                if source in seen:
+                    return None, example
                 if self.differs(source):
-                    return self.explain(source)
+                    return self.explain(source, (*seen, address))
         return self.name(node, operands, ours, calc), example
 
     def name(self, node, operands, ours, calc):
