@@ -264,14 +264,14 @@ fn aggregate(function: Function, args: &[Expr], values: &Values) -> FormulaResul
     let mut total = Total::ZERO;
     let mut picked: Option<Number> = None;
     visit_args(args, values, |held| {
-        if let Held::Number(number) = *held {
+        if let Held::Number(number) = held {
             count += 1;
             match function {
                 Function::Min if picked.is_none_or(|least| number.shown() < least.shown()) => {
-                    picked = Some(number);
+                    picked = Some(*number);
                 }
                 Function::Max if picked.is_none_or(|most| number.shown() > most.shown()) => {
-                    picked = Some(number);
+                    picked = Some(*number);
                 }
                 Function::Sum | Function::Average => total.add(number),
                 _ => {}
