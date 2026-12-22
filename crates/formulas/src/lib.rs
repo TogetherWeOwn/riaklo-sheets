@@ -6,6 +6,12 @@
 //! visit cells in row order. Numeric aggregates skip blanks, text and
 //! booleans, while COUNTA counts all occupied values, including errors.
 //!
+//! A cell shows a double but keeps the exact number behind it, so seven cells of
+//! 0.23/7 add up to 0.23. It keeps the digits and the divisor in 127 bits each,
+//! which is at least 38 digits. A result that needs more is calculated in doubles,
+//! and the cell then keeps the decimal that it shows. ROUND rounds the exact number.
+//! Comparisons use what cells show, so numbers that look the same are equal.
+//!
 //! IF evaluates the selected result only. Both branches still contribute
 //! dependencies, so a circular reference through either branch is a cycle.
 //! A formula can reference up to 10,000 cells. Formula length and CONCAT
@@ -13,6 +19,7 @@
 
 pub mod csv;
 mod eval;
+mod number;
 mod parse;
 mod text;
 
@@ -21,8 +28,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::str::FromStr;
 
+use eval::Held;
 use parse::Expr;
-use text::{CellValue, Text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormulaError {
@@ -48,27 +55,15 @@ impl fmt::Display for FormulaError {
 impl std::error::Error for FormulaError {}
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value<T = Rc<str>> {
+pub enum Value {
     Blank,
     Number(f64),
     Boolean(bool),
-    Text(T),
+    Text(Rc<str>),
     Error(FormulaError),
 }
 
-impl<T> Value<T> {
-    fn map_text<U>(&self, map: impl FnOnce(&T) -> U) -> Value<U> {
-        match self {
-            Self::Blank => Value::Blank,
-            Self::Number(number) => Value::Number(*number),
-            Self::Boolean(boolean) => Value::Boolean(*boolean),
-            Self::Text(text) => Value::Text(map(text)),
-            Self::Error(error) => Value::Error(*error),
-        }
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Value<T> {
+impl fmt::Display for Value {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Blank => Ok(()),
@@ -223,8 +218,8 @@ pub struct Sheet {
     rows: u32,
     columns: u32,
     formulas: HashMap<Cell, Formula>,
-    literals: HashMap<Cell, CellValue>,
-    values: HashMap<Cell, CellValue>,
+    literals: HashMap<Cell, Held>,
+    values: HashMap<Cell, Held>,
     dependents_by_block: HashMap<Block, Vec<Dependent>>,
     edited: HashSet<Cell>,
 }
@@ -275,7 +270,7 @@ impl Sheet {
                     self.formulas.insert(cell, formula);
                 }
                 Err(error) => {
-                    self.literals.insert(cell, Value::Error(error));
+                    self.literals.insert(cell, error.into());
                 }
             }
         } else if !input.is_empty() {
@@ -288,11 +283,8 @@ impl Sheet {
     /// Return the value as of the most recent recalculation.
     pub fn value(&self, address: &str) -> Result<Value, FormulaError> {
         let cell = self.address(address)?;
-        Ok(self.values.get(&cell).map_or(Value::Blank, |value| {
-            value.map_text(|text| match text {
-                Text::Whole(text) => text.clone(),
-                Text::Joined(_) => text.whole(&|cell| self.values.get(&cell)).into(),
-            })
+        Ok(self.values.get(&cell).map_or(Value::Blank, |held| {
+            held.shown(|text| text.whole(&|cell| self.values.get(&cell)))
         }))
     }
 
@@ -300,7 +292,7 @@ impl Sheet {
     pub fn has_errors(&self) -> bool {
         self.values
             .values()
-            .any(|value| matches!(value, Value::Error(_)))
+            .any(|held| matches!(held, Held::Error(_)))
     }
 
     /// Recalculate the edited cells and their transitive dependents. Returns
@@ -331,7 +323,7 @@ impl Sheet {
             let cycles = self.cyclic_cells(&pending);
             for &cell in &cycles {
                 pending.remove(&cell);
-                self.values.insert(cell, Value::Error(FormulaError::Cycle));
+                self.values.insert(cell, FormulaError::Cycle.into());
             }
             for cell in cycles {
                 self.release_followers(cell, &mut ready, &mut pending);
