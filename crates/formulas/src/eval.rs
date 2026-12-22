@@ -84,8 +84,8 @@ impl Decimal {
     };
 
     /// None for a number that is not known to be a decimal. A rounded quotient such
-    /// as 1/3 takes 15 digits or more. So do cents on a large amount, and below 2^46
-    /// a double tells any two cents apart.
+    /// as 1/3 almost always takes 15 digits or more. So do cents on a large amount,
+    /// and below 2^46 a double tells any two cents apart.
     fn new(number: f64) -> Option<Self> {
         let text = format!("{number:e}");
         let (digits, exponent) = text.split_once('e')?;
@@ -124,8 +124,8 @@ impl Decimal {
         }
     }
 
-    /// The quotient when it ends, as 0.57/3 does. One that does not end, such as
-    /// 1/3, stays binary, so that multiplying it back gives the same amount.
+    /// The quotient when it ends, as 0.57/3 does. One that does not end stays
+    /// binary, because 1.1/3*3 is then 1.1 and not 1.0999999999999999.
     fn over(self, other: Self) -> Option<f64> {
         let (left, right, _) = self.aligned(other)?;
         let quotient = left as f64 / right as f64;
