@@ -163,4 +163,26 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await audit('Populated sheet at desktop width');
   await page.setViewportSize({ width: 320, height: 800 });
+
+  await page.getByLabel('Visible rows', { exact: true }).selectOption('0');
+  const session = await context.cookies();
+  const sent = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/export') sent.push(request.postData());
+  });
+  const oversized = Array.from({ length: 25 }, (_, row) => Array.from({ length: 21 }, (_, column) =>
+    column ? '=CONCAT(A1:A4)' : row < 4 ? 'x'.repeat(4096) : '').join(',')).join('\r\n');
+  await file.setInputFiles({ name: 'oversized.csv', mimeType: 'text/csv', buffer: Buffer.from(oversized) });
+  await replace.click();
+  await status(/^CSV imported\.$/).waitFor();
+  assert.equal(await field('U25').inputValue(), 'x'.repeat(16_384));
+  for (const [cookies, message] of [
+    [[], 'Sign in before importing or exporting CSV.'], [session, 'CSV files can be up to 1 MiB.']
+  ]) {
+    await context.clearCookies();
+    await context.addCookies(cookies);
+    await exportGrid.click();
+    await page.getByRole('alert').filter({ hasText: message }).filter({ hasText: /Request ID [a-f0-9-]{36}/ }).waitFor();
+  }
+  assert.deepEqual(sent, ['[]', '[]'], 'A draft too large to export must never be sent');
 });

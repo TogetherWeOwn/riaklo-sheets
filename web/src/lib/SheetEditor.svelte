@@ -228,15 +228,15 @@
     try {
       const { convert, csvTooLarge, download, exportBody } = await import('./csv');
       const body = exportBody(sheet, formulas);
-      if (!body) {
-        csvError = { message: csvTooLarge, requestId };
-        return;
-      }
-      const response = await convert('/export' + sheetQuery, body, requestId);
-      if (response instanceof Response) {
+      // Send an empty grid in place of one that is too large. A member whose
+      // sign-in or access has ended has to hear that first.
+      const response = await convert('/export' + sheetQuery, body ?? '[]', requestId);
+      if (!(response instanceof Response)) csvError = response;
+      else if (!body) csvError = { message: csvTooLarge, requestId: response.headers.get('x-request-id') ?? requestId };
+      else {
         download(await response.blob(), 'sheet.csv');
         gridStatus = 'CSV download started.';
-      } else csvError = response;
+      }
     } catch {
       csvError = { message: 'The CSV download could not be prepared. Try again.', requestId };
     } finally {
