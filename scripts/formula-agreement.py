@@ -14,6 +14,7 @@ import collections
 import functools
 import math
 import multiprocessing
+import operator
 import os
 import random
 import re
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import time
 from decimal import Decimal
+from fractions import Fraction
 
 import uno
 from com.sun.star.beans import PropertyValue
@@ -32,6 +34,7 @@ DATA = "ABCD"
 FORMULAS = "EF"
 PER_DOCUMENT = 25
 PRECEDENCE = {"=": 1, "<>": 1, "<": 1, "<=": 1, ">": 1, ">=": 1, "+": 2, "-": 2, "*": 3, "/": 3}
+ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 NUMERIC = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ABS"]
 NUMBERS = """0 1 2 3 7 10 100 -1 -5 0.1 0.2 0.3 0.7 1.1 1.005 2.675 -1.005 0.285 1.15 19.99 99.995 2.5 -2.5
 0.5 1e3 1.5e+2 .5 5. 1e-7 123456789.12 0.3333333333333333 9007199254740993 1e15 1e16 1e21 1e300 1e308
@@ -348,6 +351,7 @@ CAUSES = {
     "typed number format": ("keeps 1,000 $5 50% (5) and dates as text", "reads a number"),
     "typed apostrophe": ("keeps it", "drops it and stores text"),
     # Calc is the one that is off.
+    "Calc keeps binary noise": ("the decimal answer, 0.3 for 0.1+0.2", "the binary answer, 0.30000000000000004"),
     "Calc rounds the last digit": ("the correctly rounded result", "one unit off in the last digit"),
     "Calc number range": ("keeps 5e-324, and 1e400 as text", "reads 0 and 1.797e308"),
 }
@@ -387,6 +391,11 @@ def joined(values, text):
                 kind == "number" and re.fullmatch(r"-?\d+(\.\d+)?", part) and float(part) == value):
             return False
     return not text
+
+
+def exact(numbers):
+    """Numbers as the decimals they are written as."""
+    return [Fraction(repr(number)) for number in numbers]
 
 
 def total(name, numbers):
@@ -516,8 +525,13 @@ class Comparison:
                     result = float(calc[1] == "TRUE") if calc[0] == "boolean" else calc[1]
                     if near(result, total(name, counted)):
                         return "boolean in a total"
-                elif ours[1] == expected and near(calc[1], expected):
+                elif near(calc[1], expected) and (ours[1] == expected or name in ("SUM", "AVERAGE") and ours[1] == float(
+                        sum(exact(numbers)) / (len(numbers) if name == "AVERAGE" else 1))):
                     return "Calc rounds the last digit"
+        if name in ARITHMETIC and node[0] == "binary" and both_numbers and kinds <= {"number", "boolean", "blank"}:
+            sides = [value if kind == "number" else float(value == "TRUE") for kind, value in values]
+            if ours[1] == float(ARITHMETIC[name](*exact(sides))) and calc[1] == ARITHMETIC[name](*sides):
+                return "Calc keeps binary noise"
         if name in PRECEDENCE and node[0] == "binary":
             if PRECEDENCE[name] == 1 and "text" in kinds:
                 if kinds == {"text"}:
