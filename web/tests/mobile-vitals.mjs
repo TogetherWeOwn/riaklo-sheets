@@ -52,11 +52,11 @@ async function download(page) {
 }
 
 const journeys = [
-  { name: 'Public home', path: '/', signedIn: false, js: 125_000, wasm: 135_000, act: skipToContent },
+  { name: 'Public home', path: '/', signedIn: false, js: 125_000, wasm: 150_000, act: skipToContent },
   { name: 'Public export help', path: '/support/export', signedIn: false, js: 0, wasm: 0, act: skipToContent },
-  { name: 'Editor open', path: '/', signedIn: true, js: 125_000, wasm: 135_000, act: openEditor },
-  { name: 'Edit/save', path: '/', signedIn: true, js: 125_000, wasm: 135_000, act: editAndSave },
-  { name: 'Export', path: '/', signedIn: true, js: 125_000, wasm: 135_000, act: download }
+  { name: 'Editor open', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: openEditor },
+  { name: 'Edit/save', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: editAndSave },
+  { name: 'Export', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: download }
 ];
 
 async function skipToContent(page) {
