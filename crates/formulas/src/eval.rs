@@ -70,12 +70,28 @@ fn number(value: &Value) -> Result<f64, FormulaError> {
     }
 }
 
+/// Whether two amounts differ only past 15 significant digits, as 68.18+81.67 and
+/// 149.85 do. Whole numbers are exact in a double, so they never count as close.
+fn close(left: f64, right: f64) -> bool {
+    (left.fract() != 0.0 || right.fract() != 0.0)
+        && (left - right).abs() <= left.abs() * 1e-14
+        && decimal(left) == decimal(right)
+}
+
+fn add(left: f64, right: f64) -> f64 {
+    if close(left, -right) {
+        0.0
+    } else {
+        left + right
+    }
+}
+
 fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
     use Binary::*;
 
     match op {
-        Add => finite(number(&left)? + number(&right)?),
-        Subtract => finite(number(&left)? - number(&right)?),
+        Add => finite(add(number(&left)?, number(&right)?)),
+        Subtract => finite(add(number(&left)?, -number(&right)?)),
         Multiply => finite(number(&left)? * number(&right)?),
         Divide => {
             let numerator = number(&left)?;
@@ -89,7 +105,14 @@ fn binary(op: Binary, left: Value, right: Value) -> FormulaResult {
             let ordering = match (&left, &right) {
                 (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
                 (Value::Text(_), _) | (_, Value::Text(_)) => None,
-                _ => number(&left)?.partial_cmp(&number(&right)?),
+                _ => {
+                    let (left, right) = (number(&left)?, number(&right)?);
+                    if close(left, right) {
+                        Some(Ordering::Equal)
+                    } else {
+                        left.partial_cmp(&right)
+                    }
+                }
             };
             let result = match op {
                 Equal => ordering == Some(Ordering::Equal),
@@ -216,15 +239,20 @@ fn aggregate<'a>(
                 Function::Max if count > 0.0 => number.max(total),
                 Function::Min | Function::Max => number,
                 Function::Sum | Function::Average => {
-                    // Carry what each addition rounds away, so a total of
-                    // decimal amounts does not drift.
-                    let sum: f64 = total + number;
-                    lost += if total.abs() >= number.abs() {
-                        total - sum + number
+                    if close(total + lost, -number) {
+                        lost = 0.0;
+                        0.0
                     } else {
-                        number - sum + total
-                    };
-                    sum
+                        // Carry what each addition rounds away, so a total of
+                        // decimal amounts does not drift.
+                        let sum: f64 = total + number;
+                        lost += if total.abs() >= number.abs() {
+                            total - sum + number
+                        } else {
+                            number - sum + total
+                        };
+                        sum
+                    }
                 }
                 _ => total,
             };

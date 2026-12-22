@@ -143,7 +143,11 @@ fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
         ("=1e-300=2e-300", "FALSE"),
     ] {
         let sheet = sheet(1, 1, &[("A1", formula)]);
-        assert_eq!(sheet.value("A1").unwrap().to_string(), expected, "{formula}");
+        assert_eq!(
+            sheet.value("A1").unwrap().to_string(),
+            expected,
+            "{formula}"
+        );
     }
 }
 

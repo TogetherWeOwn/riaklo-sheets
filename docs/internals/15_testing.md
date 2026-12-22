@@ -7,3 +7,4 @@
 - **Leave out:** what types guarantee, trivial logic, mock-call mirrors, exotic edges with harmless outcomes, copy and spacing tweaks, and dev tooling.
 - **Extend before you add.** Add a row or assertion to an existing test before writing a new one; test at the lowest layer that fails on `main`.
 - **No sleeps.** A test that needs a timeout or a retry to pass is wrong.
+- **Formula results.** After a change to `crates/formulas`, run `scripts/formula-agreement.py`. It compares 10,000 generated sheets with LibreOffice Calc and fails on a difference that nobody has named.

@@ -319,9 +319,6 @@ BLANK = ("blank", "")
 
 # Cause: what the engine does, then what Calc does.
 CAUSES = {
-    # Wrong by ordinary arithmetic.
-    "equal amounts compare unequal": ("compares every binary digit", "ignores the last binary digits"),
-    "leftover after subtraction": ("keeps a remainder around 1e-14", "returns 0"),
     # Product choices.
     "blank reference": ("stays blank", "becomes 0"),
     "blank in AND or OR": ("counts as FALSE", "is skipped, #VALUE! when nothing is left"),
@@ -519,10 +516,6 @@ class Comparison:
             if PRECEDENCE[name] == 1 and "text" in kinds:
                 return ("text order" if kinds == {"text"} else "blank compared with text" if "blank" in kinds else
                         "text compared with a number" if invalid else None)
-            if PRECEDENCE[name] == 1 and len(numbers) == 2 and math.isclose(*numbers, rel_tol=1e-14):
-                return "equal amounts compare unequal"
-            if name in "+-" and both_numbers and calc[1] == 0 and abs(ours[1]) < 1e-14 * size:
-                return "leftover after subtraction"
         if name == "ROUND" and invalid and values[-1][0] == "number" and values[-1][1] % 1:
             return "ROUND to a fractional digit count"
         if name == "ROUND" and len(numbers) == 2:
