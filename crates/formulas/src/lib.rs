@@ -16,8 +16,8 @@ mod eval;
 mod parse;
 mod text;
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -111,6 +111,29 @@ impl FromStr for Cell {
         })
     }
 }
+
+/// Hashes rows and columns, which a sheet bounds, faster than the default.
+#[derive(Default)]
+struct PositionHasher(u64);
+
+impl Hasher for PositionHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(byte.into());
+        }
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(number)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<PositionHasher>>;
+type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<PositionHasher>>;
 
 const RANGE_BLOCK_ROWS: u32 = 64;
 
@@ -211,11 +234,11 @@ impl Sheet {
         Self {
             rows,
             columns,
-            formulas: HashMap::new(),
-            literals: HashMap::new(),
-            values: HashMap::new(),
-            dependents_by_block: HashMap::new(),
-            edited: HashSet::new(),
+            formulas: HashMap::default(),
+            literals: HashMap::default(),
+            values: HashMap::default(),
+            dependents_by_block: HashMap::default(),
+            edited: HashSet::default(),
         }
     }
 
@@ -285,7 +308,7 @@ impl Sheet {
     pub fn recalculate(&mut self) -> usize {
         let mut dirty = self.edited.clone();
         let mut queue: Vec<_> = dirty.iter().copied().collect();
-        let mut pending = HashMap::new();
+        let mut pending = HashMap::default();
         let mut next = 0;
         while let Some(&cell) = queue.get(next) {
             for follower in self.followers_by_range(cell) {
@@ -378,7 +401,7 @@ impl Sheet {
     fn cyclic_cells(&self, pending: &HashMap<Cell, usize>) -> Vec<Cell> {
         // Kosaraju's algorithm on the unresolved graph. Use explicit stacks
         // because long chains and cycles must also work on wasm32.
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut finished = Vec::new();
         let mut stack = Vec::new();
         for &root in pending.keys() {
