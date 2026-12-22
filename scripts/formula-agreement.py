@@ -16,6 +16,7 @@ Usage: scripts/formula-agreement.py [--seed 1] [--sheets 10000]
 import argparse
 import collections
 import functools
+import itertools
 import math
 import multiprocessing
 import operator
@@ -758,6 +759,19 @@ def call(name, *arguments):
 
 SEVENTH = ("binary", "/", amount("0.23"), amount("7"))
 SEVENTHS = {address: SEVENTH for address in ("A1", "A2", "A3", "A4", "A5", "A6", "B1")}
+
+
+def rounded_quotient(*numbers):
+    """ROUND to 2 places of numbers that are divided and multiplied in turn."""
+    first, *others = map(amount, numbers)
+    pairs = zip(itertools.cycle("/*"), others)
+    return call("ROUND", functools.reduce(lambda tree, pair: ("binary", pair[0], tree, pair[1]), pairs, first), "2")
+
+
+RATES = ["41098765432.17", "45678901234.57", "51234567890.13", "67890123456.79", "61098765432.11"]
+THIRD = ["30000000000000000000000000000000000001", "90000000000000000000000000000000000001"]
+# 2**127 hundredths are this and 0.28, one hundredth more than the engine can keep.
+MOST = amount("1701411834604692317316873037158841057")
 # A formula, an answer from Calc, and the cause to name when the engine is right.
 CONTROLS = [
     (call("SUM", "1e21", "-1e21", ("text", "abc")), ("number", 1.0), "text argument in a total"),
@@ -772,6 +786,18 @@ CONTROLS = [
     (("binary", "-", amount("10000000000000.01"), amount("10000000000000")), ("number", 0.0),
      "Calc drops a small remainder"),
     (call("ROUND", "0.7", "15"), ("number", 0.7000000000000001), "Calc rounds the last digit"),
+    (rounded_quotient("12345678901.23", *RATES), ("number", 0.30000000000000004), "Calc rounds the last digit"),
+    (rounded_quotient("-12345678901.23", *RATES), ("number", -0.30000000000000004), "Calc rounds the last digit"),
+    (rounded_quotient(*THIRD), ("number", 0.33000000000000007), "Calc rounds the last digit"),
+    (rounded_quotient("-" + THIRD[0], THIRD[1]), ("number", -0.33000000000000007), "Calc rounds the last digit"),
+    # The quotients are MOST and 3/11, which rounds to 0.27, and MOST and 5/18, which stays unrounded.
+    (("binary", "-", rounded_quotient("18715530180651615490485603408747251630", "11"), MOST), ("number", 0.0),
+     "Calc keeps binary noise"),
+    (("binary", "-", rounded_quotient("30625413022884461711703714668859139031", "18"), MOST), ("number", 0.0),
+     "Calc keeps binary noise"),
+    # An eighth of 2**127 - 1 fits as a fraction, and its decimal digits do not.
+    (("binary", "-", ("binary", "/", amount(str(2**127 - 1)), amount("8")), amount(str(2**124 - 1))), ("number", 0.0),
+     "Calc keeps binary noise"),
     (call("SUM"), ("error", 511), "wrong number of arguments"),
 ]
 
@@ -783,7 +809,8 @@ def failed_controls():
         right = ours["E1"]
         nearby = ([("number", math.nextafter(right[1], limit)) for limit in (-math.inf, math.inf)]
                   if right[0] == "number" else [])
-        for value in (right, answer, ("number", 500000.0), ("number", -500000.0), ("error", "#NAME?"), *nearby):
+        # The other cells hold the operands, so an operation that changes nothing is caught.
+        for value in (*ours.values(), answer, ("number", 500000.0), ("number", -500000.0), ("error", "#NAME?"), *nearby):
             named, _ = Comparison(sheet, {**ours, "E1": value}, {**ours, "E1": answer}).explain("E1")
             if named != (cause if value == right else None):
                 yield f"={sheet.name} is {value[1]!r} in the engine and {answer[1]!r} in Calc: {named}"
