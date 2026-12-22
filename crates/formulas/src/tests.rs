@@ -129,6 +129,10 @@ fn decimal_amounts_give_the_answers_of_decimal_arithmetic() {
         ("=SUM(0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1)", "1"),
         ("=SUM(1e16,1,-1e16)", "1"),
         ("=AVERAGE(43,-446.34,-1414.06,1414.06)", "-100.835"),
+        ("=ROUND(176.7*0.35,2)", "61.85"),
+        ("=ROUND(-1.1*1.15,2)", "-1.27"),
+        ("=ROUND(9007199254740991,0)", "9007199254740991"),
+        ("=ROUND(1234567890123449,-2)", "1234567890123400"),
     ] {
         let sheet = sheet(1, 1, &[("A1", formula)]);
         assert_eq!(sheet.value("A1").unwrap().to_string(), expected, "{formula}");
