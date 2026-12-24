@@ -2,3 +2,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+disallowed-methods = [
+    { path = "js_sys::Math::random", reason = "not cryptographic randomness: use uuid::Uuid::new_v4 (crypto.getRandomValues) instead", allow-invalid = true },
+    { path = "worker::Fetch::send", reason = "send Core requests through env.service(\"CORE_CLOSURES\") and storage requests through kofra_s3::Client", allow-invalid = true },
+]
