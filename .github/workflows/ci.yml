@@ -134,9 +134,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      # The Workers only build for wasm32, so lint that target.
+      # Native lints cover the whole workspace and its tests; the API Worker
+      # ships for wasm32, so lint that target too.
       - name: Check lints
-        run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
   build:
     name: Build and Typecheck
