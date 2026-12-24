@@ -29,16 +29,23 @@ A preview runs the PR's bundle with the `wrangler.toml` files and the deploy scr
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
-The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job commits `chore(release): prepare vX.Y.Z` to `main` as the Release App, retrying a rebase up to five times, because `main` moves while the job runs. That commit deploys like any other.
+The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job pushes the version to the branch `release/record-<tag>` and opens the pull request `chore(release): prepare <tag>`. `main` records the version once that pull request merges. That merge deploys like any other.
 
 ## One-time setup
 
-1. Create a GitHub App with contents write on this repository. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as secrets.
+1. Keep **Allow GitHub Actions to create and approve pull requests** on under Settings > Actions > General. `finalize` opens the version pull request with the workflow's own token, so it needs no app or key.
 2. In the `production` environment set the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `CF_WEB_ANALYTICS_TOKEN` (the production Web Analytics beacon) and the variables `SHEETS_PRODUCTION_D1_ID`, `SHEETS_PRODUCTION_LIVE` and `SHEETS_CORE_PROD_LIVE`.
 3. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
+
+## Merging the version pull request
+
+After a stable release, open the pull request that `finalize` prints.
+
+1. Select **Approve workflows to run**. GitHub holds CI because a workflow opened the pull request, and drops the held runs after 30 days.
+2. Review and merge it like any other change. If `main` already records a later version, close it instead.
 
 ## Recovering
 
 - A failed deploy stops at the failing step (the API deploys before the web Worker). Re-run the failed job or merge the fix.
 - A release stuck as a draft holds no tag. Delete it and start again.
-- If the finalize push fails five times, make the version bump by hand with `node .github/scripts/set-release-version.cjs X.Y.Z`.
+- If `finalize` fails, re-run the failed jobs. It picks up the branch and pull request it already made. If it reports that the branch holds other changes, delete or rename that branch first.
