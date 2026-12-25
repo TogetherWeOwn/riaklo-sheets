@@ -2,6 +2,14 @@
 members = ["crates/formulas", "crates/formulas-wasm", "workers/api"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"
+
 [profile.grid]
 inherits = "release"
 opt-level = "s"
