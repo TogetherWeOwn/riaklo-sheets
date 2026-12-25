@@ -16,12 +16,14 @@ thread_local! {
 }
 
 /// Replace the sheet with an empty one.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn start(rows: u32, columns: u32) {
     GRID.with_borrow_mut(|grid| grid.sheet = Sheet::new(rows, columns));
 }
 
 /// Resize the text to a number of bytes and return where it is.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn text(length: usize) -> *mut u8 {
     GRID.with_borrow_mut(|grid| {
@@ -32,6 +34,7 @@ pub extern "C" fn text(length: usize) -> *mut u8 {
 
 /// Edit a cell. The text starts with its address, a line break and its new
 /// input, which end at `length`.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn set(length: usize) {
     GRID.with_borrow_mut(|grid| {
@@ -45,6 +48,7 @@ pub extern "C" fn set(length: usize) {
 
 /// Calculate the edited cells and what depends on them. Return whether any
 /// formula in the sheet has an error.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn calculate() -> bool {
     GRID.with_borrow_mut(|grid| {
@@ -55,6 +59,7 @@ pub extern "C" fn calculate() -> bool {
 
 /// Replace the text, an address that ends at `length`, with what the cell
 /// shows. Return its length, or minus its length when it is an error.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn value(length: usize) -> isize {
     GRID.with_borrow_mut(|grid| {
@@ -71,6 +76,7 @@ pub extern "C" fn value(length: usize) -> isize {
 }
 
 /// The most JSON that the API accepts for the rows of a CSV export.
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn max_export_json() -> usize {
     MAX_EXPORT_JSON
