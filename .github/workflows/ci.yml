@@ -134,9 +134,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      # The Workers only build for wasm32, so lint that target.
+      # Native lints cover the whole workspace and its tests; the API Worker
+      # ships for wasm32, so lint that target too.
       - name: Check lints
-        run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
   build:
     name: Build and Typecheck
@@ -228,10 +231,11 @@ jobs:
           # The 1,000-sheet history and open latency budget.
           SHEETS_WEB_BUNDLE="$web" node --test tests/read-latency.test.mjs
 
+      # Named for its PR, because GitHub does not record which PR a run was for.
       - name: Upload the release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sheets-release-worker
+          name: sheets-release-worker-${{ github.event.pull_request.number || 'main' }}
           path: ${{ runner.temp }}/sheets-release/sheets-release.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -256,7 +260,7 @@ jobs:
       - name: Download the release bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sheets-release-worker
+          name: sheets-release-worker-${{ github.event.pull_request.number || 'main' }}
           path: ${{ runner.temp }}/sheets-a11y
 
       - name: Install Chromium

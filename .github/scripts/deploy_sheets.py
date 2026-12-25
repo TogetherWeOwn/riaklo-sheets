@@ -21,6 +21,30 @@ from test_site_sweep import CF, http
 ROOT = Path(__file__).resolve().parents[2]
 WRANGLER = os.environ.get("SHEETS_WRANGLER", str(ROOT / "web/node_modules/.bin/wrangler"))
 BEACON = b"https://static.cloudflareinsights.com/beacon.min.js"
+# A test site may hold only these settings, each of this type. stage() replaces them, or they name
+# nothing in the Cloudflare account. None allows no value.
+COMMON_SETTINGS = {
+    "name": str, "main": str, "compatibility_date": str, "compatibility_flags": [str],
+    "workers_dev": bool, "preview_urls": bool, "routes": [None],
+    "observability": {
+        "enabled": bool, "head_sampling_rate": (int, float), "redact_query_string": bool,
+        "logs": {"enabled": bool, "invocation_logs": bool}, "traces": {"enabled": bool},
+    },
+}
+TEST_SETTINGS = {
+    "web": COMMON_SETTINGS | {
+        "vars": {"APP_NAME": str, "GIT_SHA": str, "SHEETS_ORIGIN": str},
+        "assets": {"directory": str, "binding": str},
+        "services": [{"binding": str, "service": str}],
+        "ratelimits": [{"name": str, "namespace_id": str, "simple": {"limit": int, "period": int}}],
+        "analytics_engine_datasets": [{"binding": str, "dataset": str}],
+    },
+    "api": COMMON_SETTINGS | {
+        "vars": {"GIT_SHA": str},
+        "triggers": {"crons": [str]},
+        "d1_databases": [{"binding": str, "database_name": str, "database_id": str, "migrations_dir": str}],
+    },
+}
 
 
 def cloudflare(method, path, body=None, *, statuses=(200,)):
@@ -56,6 +80,9 @@ def configs(bundle, sha):
         raise RuntimeError("Revision compaction and byte optimization must stay dormant.")
     if web["services"] != [{"binding": "SHEETS", "service": api["name"]}]:
         raise RuntimeError("The web Worker must bind the release API Worker")
+    databases = api.get("d1_databases")
+    if not isinstance(databases, list) or not databases or not isinstance(databases[0], dict):
+        raise RuntimeError("api d1_databases must hold the SHEETS_DB database")
     if not list((bundle / "migrations").glob("*.sql")):
         raise RuntimeError("The bundle must include D1 migrations")
     web["assets"]["directory"] = str(bundle / "assets")
@@ -126,7 +153,47 @@ def delete_resource(path):
     cloudflare("DELETE", path, statuses=(200, 204, 404))
 
 
+def setting_faults(value, shape, path):
+    """Name each part of a setting that its shape does not allow."""
+    if shape is None:
+        return [f"{path} has no test value"]
+    if isinstance(shape, list) and isinstance(value, list):
+        return [fault for entry in value for fault in setting_faults(entry, shape[0], path)]
+    if isinstance(shape, dict) and isinstance(value, dict):
+        return [fault for name, item in value.items()
+                for fault in setting_faults(item, shape.get(name), f"{path}.{name}")]
+    if isinstance(shape, (dict, list)) or not isinstance(value, shape):
+        return [f"{path} is malformed"]
+    return []
+
+
+def entries(config, section):
+    value = config.get(section)
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
+def require_test_values(web, api):
+    """Refuse a setting that a test site would take over from production."""
+    faults = []
+    for role, config in (("web", web), ("api", api)):
+        named = {name: value for name, value in config["vars"].items() if value not in ("true", "false")}
+        for name, value in {**config, "vars": named}.items():
+            faults += setting_faults(value, TEST_SETTINGS[role].get(name), f"{role} {name}")
+    databases = entries(api, "d1_databases")
+    faults += ["api d1_databases.database_name is missing" for entry in databases if "database_name" not in entry]
+    # stage() replaces only the first entry of these sections.
+    for path, found, binding in (
+        ("web services", entries(web, "services"), "SHEETS"), ("api d1_databases", databases, "SHEETS_DB"),
+    ):
+        names = [entry.get("binding") for entry in found]
+        if names != [binding]:
+            faults.append(f"{path} must hold {binding} once and nothing else, not {names}")
+    if faults:
+        raise RuntimeError(f"A test site cannot use the release profile: {'; '.join(faults)}")
+
+
 def stage(web, api, sha, key, beacon_token, keep=False):
+    require_test_values(web, api)
     prefix = f"ts-riaklo-{key}"
     _, host = cloudflare("GET", "workers/subdomain")
     subdomain = host["subdomain"]

@@ -6,6 +6,12 @@
 //! visit cells in row order. Numeric aggregates skip blanks, text and
 //! booleans, while COUNTA counts all occupied values, including errors.
 //!
+//! A cell shows a double but keeps the exact number behind it, so seven cells of
+//! 0.23/7 add up to 0.23. It keeps the digits and the divisor in 127 bits each,
+//! which is at least 38 digits. A result that needs more is calculated in doubles,
+//! and the cell then keeps the decimal that it shows. ROUND rounds the exact number.
+//! Comparisons use what cells show, so numbers that look the same are equal.
+//!
 //! IF evaluates the selected result only. Both branches still contribute
 //! dependencies, so a circular reference through either branch is a cycle.
 //! A formula can reference up to 10,000 cells. Formula length and CONCAT
@@ -13,12 +19,14 @@
 
 pub mod csv;
 mod eval;
+mod number;
 mod parse;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
+use eval::Held;
 use parse::Expr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,8 +130,8 @@ pub struct Sheet {
     rows: u32,
     columns: u32,
     formulas: HashMap<Cell, Formula>,
-    literals: HashMap<Cell, Value>,
-    values: HashMap<Cell, Value>,
+    literals: HashMap<Cell, Held>,
+    values: HashMap<Cell, Held>,
     dependents: HashMap<Cell, HashSet<Cell>>,
     edited: HashSet<Cell>,
 }
@@ -166,7 +174,7 @@ impl Sheet {
                     self.formulas.insert(cell, formula);
                 }
                 Err(error) => {
-                    self.literals.insert(cell, Value::Error(error));
+                    self.literals.insert(cell, error.into());
                 }
             }
         } else if !input.is_empty() {
@@ -181,7 +189,7 @@ impl Sheet {
         Ok(self
             .values
             .get(&self.address(address)?)
-            .unwrap_or(&Value::Blank))
+            .map_or(&Value::Blank, |held| &held.value))
     }
 
     /// Recalculate the edited cells and their transitive dependents. Returns
@@ -221,7 +229,7 @@ impl Sheet {
             let cycles = self.cyclic_cells(&pending);
             for &cell in &cycles {
                 pending.remove(&cell);
-                self.values.insert(cell, Value::Error(FormulaError::Cycle));
+                self.values.insert(cell, FormulaError::Cycle.into());
             }
             for cell in cycles {
                 self.release_followers(cell, &mut ready, &mut pending);

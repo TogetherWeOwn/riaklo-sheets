@@ -1,9 +1,10 @@
 use sheet_formulas::csv;
+use std::error::Error;
 use std::fmt::Write;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     const SAMPLES: usize = 100;
     const BUDGET: Duration = Duration::from_millis(100);
     let mut fixture = String::new();
@@ -11,21 +12,20 @@ fn main() {
         write!(
             fixture,
             "{row},\"Café, \"\"tea\"\"\",\"east\r\nwest\",active\r\n"
-        )
-        .unwrap();
+        )?;
     }
-    let import = || {
-        let rows = csv::import(black_box(fixture.as_bytes())).unwrap();
+    let import = || -> Result<Vec<Vec<String>>, csv::CsvError> {
+        let rows = csv::import(black_box(fixture.as_bytes()))?;
         assert_eq!(black_box(&rows).len(), csv::MAX_ROWS);
-        rows
+        Ok(rows)
     };
     for _ in 0..10 {
-        black_box(import());
+        black_box(import()?);
     }
     let mut samples = [Duration::ZERO; SAMPLES];
     for sample in &mut samples {
         let started = Instant::now();
-        let rows = import();
+        let rows = import()?;
         *sample = started.elapsed();
         black_box(rows);
     }
@@ -39,4 +39,5 @@ fn main() {
         BUDGET
     );
     assert!(p95 <= BUDGET);
+    Ok(())
 }
