@@ -106,6 +106,20 @@ fn reports_each_limit_and_accepts_the_boundaries() {
 }
 
 #[test]
+fn round_trips_one_mib_and_rejects_one_extra_byte_on_export() {
+    let source = format!("{}\r\n", "é".repeat(2047)).repeat(256);
+    assert_eq!(source.len(), MAX_BYTES);
+
+    let mut rows = import(source.as_bytes()).unwrap();
+    let csv = export(&rows).unwrap();
+    assert_eq!(csv, source);
+    assert_eq!(import(csv.as_bytes()).unwrap(), rows);
+
+    rows[0][0].push('x');
+    assert_eq!(export(&rows), Err(CsvError::Size));
+}
+
+#[test]
 fn reserves_space_for_the_guard_in_exported_cells() {
     let field = format!("@{}", "🫖".repeat(2047));
     let expected = vec![vec![format!("'{field}")]];
