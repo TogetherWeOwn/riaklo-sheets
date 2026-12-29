@@ -5,7 +5,7 @@ use crate::{Cell, Formula, FormulaError, Range};
 const MAX_FORMULA_BYTES: usize = 16 * 1024;
 const MAX_NESTING: usize = 64;
 const MAX_TERMS: usize = 256;
-const MAX_REFERENCES: usize = 10_000;
+const MAX_REFERENCES: u64 = 10_000;
 
 pub(crate) enum Expr {
     Literal(Held),
@@ -83,44 +83,35 @@ pub(crate) fn formula(
         return Err(FormulaError::Value);
     }
     let mut dependencies = Vec::new();
-    collect_dependencies(&expression, &mut dependencies)?;
-    dependencies.sort_unstable();
-    dependencies.dedup();
+    collect_dependencies(&expression, &mut dependencies);
+    let mut references_left = MAX_REFERENCES;
+    for range in &dependencies {
+        references_left = references_left
+            .checked_sub(range.len())
+            .ok_or(FormulaError::Value)?;
+    }
     Ok(Formula {
         expression,
         dependencies,
     })
 }
 
-fn collect_dependencies(expr: &Expr, dependencies: &mut Vec<Cell>) -> Result<(), FormulaError> {
+fn collect_dependencies(expr: &Expr, dependencies: &mut Vec<Range>) {
     match expr {
-        Expr::Reference(cell) => add_dependency(*cell, dependencies)?,
-        Expr::Range(range) => {
-            for cell in range.cells() {
-                add_dependency(cell, dependencies)?;
-            }
-        }
-        Expr::Negate(inner) => collect_dependencies(inner, dependencies)?,
+        Expr::Reference(cell) => dependencies.push(Range::new(*cell, *cell)),
+        Expr::Range(range) => dependencies.push(*range),
+        Expr::Negate(inner) => collect_dependencies(inner, dependencies),
         Expr::Binary(_, left, right) => {
-            collect_dependencies(left, dependencies)?;
-            collect_dependencies(right, dependencies)?;
+            collect_dependencies(left, dependencies);
+            collect_dependencies(right, dependencies);
         }
         Expr::Call(_, args) => {
             for arg in args {
-                collect_dependencies(arg, dependencies)?;
+                collect_dependencies(arg, dependencies);
             }
         }
         Expr::Literal(_) => {}
     }
-    Ok(())
-}
-
-fn add_dependency(cell: Cell, dependencies: &mut Vec<Cell>) -> Result<(), FormulaError> {
-    if dependencies.len() == MAX_REFERENCES {
-        return Err(FormulaError::Value);
-    }
-    dependencies.push(cell);
-    Ok(())
 }
 
 struct Parser<'a, F> {
@@ -204,7 +195,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
                 text.push('"');
                 self.rest = rest;
             } else {
-                return Ok(Expr::Literal(text.into()));
+                return Ok(Expr::Literal(text.as_str().into()));
             }
         }
     }
@@ -250,7 +241,7 @@ impl<'a, F: Fn(&str) -> Result<Cell, FormulaError>> Parser<'a, F> {
             self.rest = self.rest.trim_start();
             let end = self.take_while(identifier_char);
             return Ok(match ((self.address)(token), (self.address)(end)) {
-                (Ok(first), Ok(last)) => Expr::Range(Range { first, last }),
+                (Ok(first), Ok(last)) => Expr::Range(Range::new(first, last)),
                 _ => Expr::Literal(FormulaError::Ref.into()),
             });
         }

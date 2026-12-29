@@ -1,11 +1,13 @@
 <script lang="ts">
+  import wasm from '#formulas.wasm';
+  import wasmUrl from '#formulas.wasm?url';
   import { enhance, type SubmitFunction } from '$app/forms';
   import { onMount, tick, untrack } from 'svelte';
   import type { CsvError } from './csv';
+  import { calculator, cellText } from './formulas';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from './pending-save';
   import {
-    address, cellText, emptySheet, evaluate, maxCellLength, maxColumns, maxRows,
-    maxSheetBytes, parseSheet, type Sheet
+    address, emptySheet, maxCellLength, maxColumns, maxRows, maxSheetBytes, parseSheet, type Sheet
   } from './sheet';
 
   interface Props {
@@ -49,8 +51,8 @@
   const visibleRows = $derived(Math.min(rowsPerPage, sheet.rows - firstRow));
   const body = $derived(JSON.stringify(sheet));
   const oversized = $derived(new TextEncoder().encode(body).length > maxSheetBytes);
-  const values = $derived(evaluate(sheet));
-  const hasFormulaErrors = $derived([...values.values()].some((value) => typeof value === 'object'));
+  const formulas = calculator(wasm);
+  const calculated = $derived(formulas.calculate(sheet));
   const dirty = $derived(body !== JSON.stringify(saved?.sheet ?? emptySheet()));
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '');
 
@@ -224,12 +226,17 @@
     csvError = undefined;
     gridStatus = 'Preparing CSV…';
     try {
-      const { convert, download, exportRows } = await import('./csv');
-      const response = await convert('/export' + sheetQuery, JSON.stringify(exportRows(sheet)), requestId);
-      if (response instanceof Response) {
+      const { convert, csvTooLarge, download, exportBody } = await import('./csv');
+      const body = exportBody(sheet, formulas);
+      // Send an empty grid in place of one that is too large. A member whose
+      // sign-in or access has ended has to hear that first.
+      const response = await convert('/export' + sheetQuery, body ?? '[]', requestId);
+      if (!(response instanceof Response)) csvError = response;
+      else if (!body) csvError = { message: csvTooLarge, requestId: response.headers.get('x-request-id') ?? requestId };
+      else {
         download(await response.blob(), 'sheet.csv');
         gridStatus = 'CSV download started.';
-      } else csvError = response;
+      }
     } catch {
       csvError = { message: 'The CSV download could not be prepared. Try again.', requestId };
     } finally {
@@ -238,6 +245,10 @@
     }
   }
 </script>
+
+<svelte:head>
+  <link rel="preload" href={wasmUrl} as="fetch" type="application/wasm" crossorigin="anonymous" />
+</svelte:head>
 
 <form method="POST" action={'/?/save' + (target ? '&' + target : '')} aria-label="Sheet editor" use:enhance={save}>
   <input type="hidden" name="body" value={body} />
@@ -280,7 +291,7 @@
       Press Enter or F2 to read the cell text, then Escape to return to the grid.
     {/if}
   </p>
-  <p class="feedback" id="formula-errors" role="status">{#if hasFormulaErrors}Check cells showing formula errors. Request ID <code>{requestId}</code>{/if}</p>
+  <p class="feedback" id="formula-errors" role="status">{#if calculated.hasErrors}Check cells showing formula errors. Request ID <code>{requestId}</code>{/if}</p>
 
   {#if pageCount > 1}
     <div class="toolbar">
@@ -312,7 +323,7 @@
             <th scope="row">{row + 1}</th>
             {#each Array(sheet.columns) as _, column (column)}
               {@const key = address(row, column)}
-              {@const value = values.get(key)}
+              {@const value = calculated.result(key) ?? sheet.cells[key]}
               <td role="gridcell" data-cell={key} tabindex={ready && selected === key && !active ? 0 : -1}
                 aria-label={key + ', ' + (cellText(value) || 'blank')} class:invalid={typeof value === 'object'}>
                 <textarea rows="1" wrap="off" aria-label={'Cell ' + key} spellcheck="false"

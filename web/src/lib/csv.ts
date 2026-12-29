@@ -1,6 +1,9 @@
-import { address, cellText, emptySheet, evaluate, type Sheet } from './sheet.ts';
+import { cellText, type Calculator } from './formulas.ts';
+import { address, emptySheet, type Sheet } from './sheet.ts';
 
 export const maxCsvBytes = 1024 * 1024;
+export const csvTooLarge = 'CSV files can be up to 1 MiB.';
+const encoder = new TextEncoder();
 
 export function sheetFromRows(rows: string[][]): Sheet {
   const sheet = emptySheet();
@@ -14,19 +17,29 @@ export function sheetFromRows(rows: string[][]): Sheet {
   return sheet;
 }
 
-export function exportRows(sheet: Sheet, trim = false): string[][] {
-  const values = evaluate(sheet);
+// The rows as the API takes them, or null when they are too large for it.
+export function exportBody(sheet: Sheet, calculator: Calculator, trim = false): string | null {
+  const { result } = calculator.calculate(sheet);
   let rows = trim ? 0 : sheet.rows;
   let columns = trim ? 0 : sheet.columns;
   if (trim) {
-    for (const key of values.keys()) {
+    for (const key of Object.keys(sheet.cells)) {
       rows = Math.max(rows, Number(key.slice(1)));
       columns = Math.max(columns, key.charCodeAt(0) - 64);
     }
   }
-  return Array.from({ length: rows }, (_, row) =>
-    Array.from({ length: columns }, (_, column) => cellText(values.get(address(row, column))))
-  );
+  const body: string[] = [];
+  let bytesLeft = calculator.maxExportBytes - 1;
+  for (let row = 0; row < rows; row++) {
+    const fields = JSON.stringify(Array.from({ length: columns }, (_, column) => {
+      const key = address(row, column);
+      return cellText(result(key) ?? sheet.cells[key]);
+    }));
+    bytesLeft -= encoder.encode(fields).length + 1;
+    if (bytesLeft < 0) return null;
+    body.push(fields);
+  }
+  return `[${body.join()}]`;
 }
 
 // The editor loads the rest of this module only when it imports or exports a CSV.

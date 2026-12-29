@@ -98,8 +98,16 @@ impl Total {
         lost: 0.0,
     };
 
-    pub(crate) fn add(&mut self, number: Number) {
-        self.exact = self.exact.and_then(|total| total.plus(number.exact));
+    pub(crate) fn add(&mut self, number: &Number) {
+        if let Some(total) = &mut self.exact {
+            let alike =
+                total.exponent == number.exact.exponent && total.divisor == number.exact.divisor;
+            let digits = total.digits.checked_add(number.exact.digits);
+            match digits.filter(|_| alike) {
+                Some(digits) => total.digits = digits,
+                None => self.exact = total.plus(number.exact),
+            }
+        }
         // Carry what each addition of doubles rounds away, so the total does not drift.
         let (total, number) = (self.double, number.shown);
         self.double += number;
@@ -164,6 +172,14 @@ impl Exact {
             return Some(self);
         }
         let exponent = self.exponent.min(other.exponent);
+        if self.divisor == other.divisor {
+            let digits = |term: Self| shifted(term.digits, term.exponent.abs_diff(exponent));
+            return Some(Self {
+                digits: digits(self)?.checked_add(digits(other)?)?,
+                exponent,
+                divisor: self.divisor,
+            });
+        }
         let shared = common_factor(self.divisor, other.divisor);
         let divisor = (self.divisor / shared).checked_mul(other.divisor)?;
         let digits = |term: Self| {
@@ -300,6 +316,14 @@ impl Exact {
         }
         let double = (quotient | u128::from(rest > 0)) as f64 / 2_f64.powi(bits);
         Some(double.copysign(digits as f64))
+    }
+}
+
+/// `digits` with this many zeros after them. Two numbers of 64 bits multiply faster.
+fn shifted(digits: i128, zeros: u32) -> Option<i128> {
+    match (i64::try_from(digits), 10_i64.checked_pow(zeros)) {
+        (Ok(digits), Some(scale)) => Some(i128::from(digits) * i128::from(scale)),
+        _ => 10_i128.checked_pow(zeros)?.checked_mul(digits),
     }
 }
 

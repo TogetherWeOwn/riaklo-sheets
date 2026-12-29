@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { webWorkerModules } from './web-worker.mjs';
 
 const app = 'sheets';
 const origin = `https://ts-reliability-${app}-web.example.workers.dev`;
@@ -38,14 +38,11 @@ export default {
 
 test('measures a signed-in navigation failure carried in an HTTP 200 response', async (t) => {
   const key = randomBytes(32);
-  const errorPage = (await readdir(bundle)).find((name) => name.endsWith('-error.html'));
-  assert.ok(errorPage);
   const mf = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: bundle,
     modules: [
       { type: 'ESModule', path: resolve(bundle, 'capture-worker.mjs'), contents: captureWorker },
-      { type: 'ESModule', path: resolve(bundle, 'worker.js') },
-      { type: 'Text', path: resolve(bundle, errorPage) }
+      ...await webWorkerModules(bundle)
     ],
     compatibilityDate: '2026-12-04',
     compatibilityFlags: ['enable_ctx_exports'],

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { cellText } from '../src/lib/formulas.ts';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
+import { crateResults } from './crate-results.mjs';
 
 await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   const grid = page.getByRole('grid', { name: 'Sheet cells' });
@@ -142,9 +144,45 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await assertFocused(cell('A100'));
   await assertVisibleCell('A100');
 
+  const typed = {
+    A1: '176.7', A2: '0.35', A3: 'text', A4: '1,000', A5: '007', B1: '=ROUND(A1*A2,2)',
+    B2: '=SUM(492.53,713.58,-757.87)', B3: '=68.18+81.67-149.85', B4: '=IF(A1>A2,"more","less")',
+    B5: '=AND(A1,A2)', B6: '=OR(0,A9)', B7: '=ABS(-A1)', B8: '=COUNTA(A1:A9)', B9: '=CONCAT(A3," ",A5)',
+    B10: '=A1<=A2', B11: '=A4+1', B12: '=A1/A9', B13: '=MISSING(1)', B14: '=B14', B15: '=A5'
+  };
+  await page.getByLabel('Visible rows', { exact: true }).selectOption('0');
+  for (let row = 1; row <= 15; row++) await field('A' + row).fill(typed['A' + row] ?? '');
+  for (let row = 1; row <= 15; row++) await field('B' + row).fill(typed['B' + row]);
+  await field('A1').focus();
+  for (const [address, result] of crateResults(typed)) {
+    assert.equal(await field(address).inputValue(), cellText(result), 'The grid must show the crate\'s result of ' + typed[address]);
+  }
+
   await page.emulateMedia({ colorScheme: 'dark' });
   await audit('Populated sheet in dark mode');
   await page.setViewportSize({ width: 1280, height: 800 });
   await audit('Populated sheet at desktop width');
   await page.setViewportSize({ width: 320, height: 800 });
+
+  await page.getByLabel('Visible rows', { exact: true }).selectOption('0');
+  const session = await context.cookies();
+  const sent = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/export') sent.push(request.postData());
+  });
+  const oversized = Array.from({ length: 25 }, (_, row) => Array.from({ length: 21 }, (_, column) =>
+    column ? '=CONCAT(A1:A4)' : row < 4 ? 'x'.repeat(4096) : '').join(',')).join('\r\n');
+  await file.setInputFiles({ name: 'oversized.csv', mimeType: 'text/csv', buffer: Buffer.from(oversized) });
+  await replace.click();
+  await status(/^CSV imported\.$/).waitFor();
+  assert.equal(await field('U25').inputValue(), 'x'.repeat(16_384));
+  for (const [cookies, message] of [
+    [[], 'Sign in before importing or exporting CSV.'], [session, 'CSV files can be up to 1 MiB.']
+  ]) {
+    await context.clearCookies();
+    await context.addCookies(cookies);
+    await exportGrid.click();
+    await page.getByRole('alert').filter({ hasText: message }).filter({ hasText: /Request ID [a-f0-9-]{36}/ }).waitFor();
+  }
+  assert.deepEqual(sent, ['[]', '[]'], 'A draft too large to export must never be sent');
 });

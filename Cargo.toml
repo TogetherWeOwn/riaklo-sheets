@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/formulas", "workers/api"]
+members = ["crates/formulas", "crates/formulas-wasm", "workers/api"]
 resolver = "2"
 
 [workspace.lints.rust]
@@ -9,3 +9,11 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 dbg_macro = "deny"
+
+[profile.grid]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

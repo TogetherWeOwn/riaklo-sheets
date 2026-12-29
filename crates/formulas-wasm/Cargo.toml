@@ -1,0 +1,21 @@
+[package]
+name = "sheet-formulas-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sheet-formulas = { path = "../formulas" }
+
+# The workspace rules, except that `unsafe_code` is not `forbid`. Rust counts an
+# exported name as unsafe code, so each export has to allow it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"

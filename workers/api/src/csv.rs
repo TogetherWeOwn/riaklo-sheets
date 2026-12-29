@@ -7,10 +7,6 @@ use std::marker::PhantomData;
 use sheet_formulas::csv::{self, CsvError};
 use worker::{Method, Request, Response, Result};
 
-// JSON can escape a byte as six bytes. Allow room for the array delimiters
-// and empty fields of a full grid while bounding memory before deserialization.
-const MAX_EXPORT_BODY: usize = 6 * csv::MAX_BYTES + 4 * csv::MAX_ROWS * csv::MAX_COLUMNS;
-
 pub async fn convert(mut req: Request) -> Result<Response> {
     if req.method() != Method::Post {
         return Response::error("Method not allowed.", 405);
@@ -19,7 +15,7 @@ pub async fn convert(mut req: Request) -> Result<Response> {
     let limit = if importing {
         csv::MAX_BYTES
     } else {
-        MAX_EXPORT_BODY
+        csv::MAX_EXPORT_JSON
     };
     let mut bytes = Vec::new();
     if let Ok(mut stream) = req.stream() {

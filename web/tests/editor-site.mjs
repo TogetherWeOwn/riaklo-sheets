@@ -11,6 +11,7 @@ import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { chromium } from 'playwright';
 import { unstable_splitSqlQuery } from 'wrangler';
+import { webWorkerModules } from './web-worker.mjs';
 
 const lane = 'sheetsa11y';
 const localHost = 'ts-riaklo-' + lane + '-web.example.workers.dev';
@@ -31,12 +32,7 @@ async function localSite(origin, key, token) {
       {
         name: 'web',
         modulesRoot: bundle,
-        modules: [
-          { type: 'ESModule', path: resolve(bundle, 'worker.js') },
-          ...(await readdir(bundle)).filter(name => name.endsWith('.html')).map(name => ({
-            type: 'Text', path: resolve(bundle, name)
-          }))
-        ],
+        modules: await webWorkerModules(bundle),
         compatibilityDate,
         assets: {
           directory: assets, binding: 'ASSETS',

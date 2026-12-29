@@ -2,6 +2,7 @@ import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 import { documentCsp } from 'suite-web-shell/edge-security';
+import { formulasWasm } from './formulas-wasm.ts';
 
 export default defineConfig({
   plugins: [sveltekit({
@@ -10,6 +11,7 @@ export default defineConfig({
       ...documentCsp,
       directives: {
         ...documentCsp.directives,
+        'script-src': [...documentCsp.directives['script-src'], 'wasm-unsafe-eval'],
         'style-src-attr': [
           ...documentCsp.directives['style-src-attr'],
           // SvelteKit's live region uses this style to stay visually hidden.
@@ -17,5 +19,5 @@ export default defineConfig({
         ]
       }
     }
-  })]
+  }), formulasWasm()]
 });

@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { checkBudgets, measureReads } from './read-latency.mjs';
+import { webWorkerModules } from './web-worker.mjs';
 
 const origin = 'https://ts-app-sheetslatency-web.example.workers.dev';
 const issuer = 'https://ts-app-sheetslatency-core.example.workers.dev';
@@ -31,16 +32,12 @@ test('1,000-sheet history and open latency budget on built Workers', { timeout: 
   const body = JSON.stringify({ rows: 500, columns: columns.length, cells });
   const objects = new Map();
   const storage = { get: 0, other: 0 };
-  const errorPage = (await readdir(dir)).find(name => name.endsWith('-error.html'));
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [
       {
         name: 'web',
         modulesRoot: dir,
-        modules: [
-          { type: 'ESModule', path: resolve(dir, 'worker.js') },
-          { type: 'Text', path: resolve(dir, errorPage) }
-        ],
+        modules: await webWorkerModules(dir),
         compatibilityDate: '2026-12-04',
         compatibilityFlags: ['enable_ctx_exports'],
         ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },

@@ -52,11 +52,11 @@ async function download(page) {
 }
 
 const journeys = [
-  { name: 'Public home', path: '/', signedIn: false, js: 125_000, act: skipToContent },
-  { name: 'Public export help', path: '/support/export', signedIn: false, js: 0, act: skipToContent },
-  { name: 'Editor open', path: '/', signedIn: true, js: 125_000, act: openEditor },
-  { name: 'Edit/save', path: '/', signedIn: true, js: 125_000, act: editAndSave },
-  { name: 'Export', path: '/', signedIn: true, js: 125_000, act: download }
+  { name: 'Public home', path: '/', signedIn: false, js: 125_000, wasm: 150_000, act: skipToContent },
+  { name: 'Public export help', path: '/support/export', signedIn: false, js: 0, wasm: 0, act: skipToContent },
+  { name: 'Editor open', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: openEditor },
+  { name: 'Edit/save', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: editAndSave },
+  { name: 'Export', path: '/', signedIn: true, js: 125_000, wasm: 150_000, act: download }
 ];
 
 async function skipToContent(page) {
@@ -113,12 +113,14 @@ await withEditorSite(async ({ browser, origin, sha, open, signIn, ignoreHTTPSErr
           await page.waitForFunction(() => Number.isFinite(window.__vitals?.INP));
           const values = await page.evaluate(async () => {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            const scripts = performance.getEntriesByType('resource').filter(entry =>
-              entry.name.startsWith(location.origin + '/_app/') && entry.name.endsWith('.js'));
+            const files = extension => performance.getEntriesByType('resource').filter(entry =>
+              entry.name.startsWith(location.origin + '/_app/') && entry.name.endsWith(extension));
+            const scripts = files('.js');
             return {
               ...window.__vitals,
               js: scripts.reduce((total, entry) => total + entry.decodedBodySize, 0),
               jsTransferred: scripts.reduce((total, entry) => total + entry.transferSize, 0),
+              wasm: files('.wasm').reduce((total, entry) => total + entry.decodedBodySize, 0),
               fonts: performance.getEntriesByType('resource').filter(entry => /\.(woff2?|ttf)(?:\?|$)/i.test(entry.name)).length
             };
           });
@@ -134,7 +136,7 @@ await withEditorSite(async ({ browser, origin, sha, open, signIn, ignoreHTTPSErr
         Object.keys(rows[0]).map(name => [name, p75(rows.map(row => row[name]))])
       );
       console.log(JSON.stringify({ origin, sha, journey: journey.name, cache, samples, ...metrics }));
-      for (const [metric, limit] of Object.entries({ ...limits, js: journey.js, fonts: 0 })) {
+      for (const [metric, limit] of Object.entries({ ...limits, js: journey.js, wasm: journey.wasm, fonts: 0 })) {
         if (metrics[metric] > limit) failures.push(journey.name + ' ' + cache + ' ' + metric + ' ' + metrics[metric] + ' > ' + limit);
       }
     }

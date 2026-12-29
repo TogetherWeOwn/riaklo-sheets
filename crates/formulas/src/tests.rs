@@ -11,7 +11,7 @@ fn sheet(rows: u32, columns: u32, cells: &[(&str, &str)]) -> Sheet {
 
 fn assert_values(sheet: &Sheet, expected: &[(&str, Value)]) {
     for (address, value) in expected {
-        assert_eq!(sheet.value(address), Ok(value), "cell {address}");
+        assert_eq!(sheet.value(address).as_ref(), Ok(value), "cell {address}");
     }
 }
 
@@ -89,12 +89,9 @@ fn evaluates_nested_functions_and_spreadsheet_literals() {
         &sheet,
         &[
             ("B1", Number(1.24)),
-            ("B2", Text("Café says \"hi\" 1.24TRUE".to_owned())),
+            ("B2", Text("Café says \"hi\" 1.24TRUE".into())),
             ("B3", Number(5.0)),
-            (
-                "B4",
-                Text("-1.2351.24CaféCafé says \"hi\" 1.24TRUE".to_owned()),
-            ),
+            ("B4", Text("-1.2351.24CaféCafé says \"hi\" 1.24TRUE".into())),
             ("B5", Number(-140.0)),
             ("B6", Boolean(false)),
             ("B7", Boolean(false)),
@@ -449,11 +446,116 @@ fn bounds_formula_expansion_and_concatenation() {
             ("B1", Value::Number(0.0)),
             ("B2", error.clone()),
             ("B3", error.clone()),
-            ("C1", Value::Text("é".repeat(8192))),
+            ("C1", Value::Text("é".repeat(8192).into())),
             ("C2", error.clone()),
             ("C3", error),
         ],
     );
+}
+
+#[test]
+fn long_text_is_whole_wherever_a_formula_reads_it() {
+    use Value::{Boolean, Number, Text};
+
+    let mut sheet = sheet(
+        9,
+        2,
+        &[
+            ("A1", "Café"),
+            ("A3", "7"),
+            ("B1", "=CONCAT(A1:A9, \"-\", A3)"),
+            ("B2", "=B1"),
+            ("B3", "=B2"),
+            ("B4", "=CONCAT(IF(B1=B3, B3, 0), B1:B2, A2)"),
+            ("B5", "=B4=CONCAT(B1, B2, B3)"),
+            ("B6", "=B1<B4"),
+            ("B7", "=COUNTA(B1:B4)"),
+        ],
+    );
+    for middle in ["", "z", &"é".repeat(600), &"y".repeat(4000), ""] {
+        sheet.set("A2", middle).unwrap();
+        sheet.recalculate();
+        let joined = format!("Café{middle}7-7");
+        assert_values(
+            &sheet,
+            &[
+                ("B1", Text(joined.as_str().into())),
+                ("B3", Text(joined.as_str().into())),
+                ("B4", Text((joined.repeat(3) + middle).into())),
+                ("B5", Boolean(middle.is_empty())),
+                ("B6", Boolean(true)),
+                ("B7", Number(4.0)),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_long_range_joins_its_cells_in_row_order() {
+    let mut sheet = sheet(
+        300,
+        4,
+        &[
+            ("B3", "b"),
+            ("A64", "=C1"),
+            ("C64", "d"),
+            ("A64", "c"),
+            ("C130", "g"),
+            ("A130", "=B3=B3"),
+            ("B130", "=CONCAT(C1)"),
+            ("C1", "a"),
+            ("A300", "7"),
+            ("D1", "=CONCAT(C300:A1)"),
+        ],
+    );
+    assert_values(&sheet, &[("D1", Value::Text("abcdTRUEag7".into()))]);
+    for (address, input, joined) in [
+        ("C1", "", "bcdTRUEg7"),
+        ("C64", "=C1", "bcTRUEg7"),
+        ("C64", "=B3", "bcbTRUEg7"),
+    ] {
+        sheet.set(address, input).unwrap();
+        sheet.recalculate();
+        assert_values(&sheet, &[("D1", Value::Text(joined.into()))]);
+    }
+    sheet.set("C130", "=1/0").unwrap();
+    sheet.recalculate();
+    assert_values(&sheet, &[("D1", Value::Error(FormulaError::DivZero))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn compares_long_text_again_without_joining_it_again() {
+    use std::time::{Duration, Instant};
+    use Value::Boolean;
+
+    const BUDGET: Duration = Duration::from_secs(2);
+
+    let start = Instant::now();
+    let long = "x".repeat(1100);
+    let mut sheet = sheet(10_000, 6, &[("A1", &long), ("A9000", "y")]);
+    for (column, start) in [("B", "D1"), ("C", "D2")] {
+        let mut above = start.to_owned();
+        for row in 1..=14 {
+            let cell = format!("{column}{row}");
+            let formula = format!("=CONCAT({above},A1:A9999)");
+            sheet.set(&cell, &formula).unwrap();
+            above = cell;
+        }
+    }
+    for row in 1..=250 {
+        sheet.set(&format!("E{row}"), "=B14=C14").unwrap();
+        sheet.set(&format!("F{row}"), "=B14<C14").unwrap();
+    }
+    for first in ["", "z", ""] {
+        sheet.set("D2", first).unwrap();
+        sheet.recalculate();
+        let same = first.is_empty();
+        assert_values(&sheet, &[("E250", Boolean(same)), ("F250", Boolean(!same))]);
+    }
+    let elapsed = start.elapsed();
+    println!("1,500 comparisons of 15 KB texts took {elapsed:.2?}");
+    assert!(elapsed <= BUDGET, "took {elapsed:.2?}, budget {BUDGET:.2?}");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
