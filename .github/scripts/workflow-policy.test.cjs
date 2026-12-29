@@ -97,3 +97,12 @@ test("no workflow pushes to main, where changes land through reviewed pull reque
     assert.doesNotMatch(text, /git push[^\n]*\bmain\b/, `${file} pushes to main`);
   }
 });
+
+// isCommitLive reads the commit's combined status, which GitHub answers with HTTP 403 without
+// statuses: read. A job's own block replaces the workflow's, so it must name contents: read too.
+test("release.yml: resolve_commit can read the commit and its deploy status", () => {
+  const { text } = workflows.find(({ file }) => file === "release.yml");
+  const granted = /^ {4}permissions:\n((?: {6}.*\n)*)/m.exec(header(jobs(text).resolve_commit))?.[1] ?? "";
+  assert.match(granted, /^ {6}contents: read$/m);
+  assert.match(granted, /^ {6}statuses: read$/m);
+});
