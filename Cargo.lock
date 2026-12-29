@@ -602,7 +602,7 @@ dependencies = [
 [[package]]
 name = "kofra-s3"
 version = "0.1.0"
-source = "git+https://github.com/TogetherWeOwn/riaklo.git?rev=33edab7fe537a11c0a3f4663e5a8cb1336fb7c39#33edab7fe537a11c0a3f4663e5a8cb1336fb7c39"
+source = "git+https://github.com/TogetherWeOwn/riaklo.git?rev=d9c69f37c0242d4d0f0cfc0a0dbeff486acd2927#d9c69f37c0242d4d0f0cfc0a0dbeff486acd2927"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
