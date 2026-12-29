@@ -116,6 +116,7 @@ fn never_shows_a_negative_zero() {
         sheet.set(&format!("B{row}"), formula).unwrap();
     }
     sheet.recalculate();
+    assert_eq!(sheet.value("A4").unwrap().to_string(), "0");
     for (row, formula) in (1..).zip(formulas) {
         let shown = sheet.value(&format!("B{row}")).unwrap().to_string();
         assert_eq!(shown, "0", "{formula}");
