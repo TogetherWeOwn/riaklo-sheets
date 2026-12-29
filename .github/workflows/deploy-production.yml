@@ -4,8 +4,8 @@ on:
   push:
     branches:
       - main
-  # Redeploys main after a variable or secret change, or redeploys the commit
-  # to roll back once the revert is on main.
+  # Redeploys main after a variable or secret change. Before a revert or rollback,
+  # read "Rollback" in docs/operations/production-release.md.
   workflow_dispatch:
 
 permissions:

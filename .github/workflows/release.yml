@@ -56,6 +56,11 @@ jobs:
     if: github.repository == 'TogetherWeOwn/riaklo-sheets' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # A job block replaces the workflow's, so it repeats contents: read. statuses: read is for the
+    # "deploy / production" status that isCommitLive reads.
+    permissions:
+      contents: read
+      statuses: read
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
       nightly_version: ${{ steps.resolve.outputs.nightly_version }}
